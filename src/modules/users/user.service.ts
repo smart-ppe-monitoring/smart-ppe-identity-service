@@ -199,6 +199,7 @@ export class UserService {
       phoneNumber: data.phoneNumber,
       siteIds: data.siteIds || [],
       isActive: true, // Admin-created users are active by default
+      emailVerifiedAt: new Date(),
       mustChangePassword: data.mustChangePassword ?? true,
     });
   }
@@ -269,12 +270,18 @@ export class UserService {
 
     const updatePayload: {
       isActive?: boolean;
+      emailVerifiedAt?: Date | null;
       fullName?: string;
       phoneNumber?: string;
       siteIds?: string[];
     } = {};
 
-    if (data.isActive !== undefined) updatePayload.isActive = data.isActive;
+    if (data.isActive !== undefined) {
+      updatePayload.isActive = data.isActive;
+      if (data.isActive === true && existing.emailVerifiedAt === null) {
+        updatePayload.emailVerifiedAt = new Date();
+      }
+    }
     if (data.fullName !== undefined) updatePayload.fullName = data.fullName;
     if (data.phoneNumber !== undefined)
       updatePayload.phoneNumber = data.phoneNumber;
@@ -466,7 +473,12 @@ export class UserService {
       }
     }
 
-    const restored = await this.repository.restore(id);
+    const restored = await this.repository.restore(
+      id,
+      userToRestore.emailVerifiedAt === null
+        ? { emailVerifiedAt: new Date() }
+        : undefined,
+    );
     permissionCacheService.invalidateUser(id);
 
     await this.repository.createAuditLog({

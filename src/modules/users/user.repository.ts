@@ -17,6 +17,7 @@ const userSelect = {
   avatarUrl: true,
   phoneNumber: true,
   isActive: true,
+  emailVerifiedAt: true,
   twoFactorEnabled: true,
   failedLoginAttempts: true,
   lockedUntil: true,
@@ -486,6 +487,7 @@ export class UserRepository {
     roleId: string;
     siteIds?: string[];
     isActive?: boolean;
+    emailVerifiedAt?: Date | null;
     mustChangePassword?: boolean;
   }) {
     return prisma.user.create({
@@ -498,6 +500,12 @@ export class UserRepository {
         roleId: data.roleId,
         siteIds: data.siteIds || [],
         isActive: data.isActive,
+        emailVerifiedAt:
+          data.emailVerifiedAt !== undefined
+            ? data.emailVerifiedAt
+            : data.isActive
+              ? new Date()
+              : null,
         mustChangePassword: data.mustChangePassword ?? false,
       },
       select: userSelect,
@@ -511,13 +519,16 @@ export class UserRepository {
     });
   }
 
-  restore(id: string) {
+  restore(id: string, options?: { emailVerifiedAt?: Date }) {
     return prisma.user.update({
       where: { id },
       data: {
         deletedAt: null,
         deletedBy: null,
         isActive: true,
+        ...(options?.emailVerifiedAt
+          ? { emailVerifiedAt: options.emailVerifiedAt }
+          : {}),
       },
       select: userSelect,
     });
@@ -550,6 +561,7 @@ export class UserRepository {
     id: string,
     data: {
       isActive?: boolean;
+      emailVerifiedAt?: Date | null;
       fullName?: string;
       phoneNumber?: string;
       siteIds?: string[];

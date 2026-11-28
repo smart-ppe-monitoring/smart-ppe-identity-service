@@ -113,6 +113,7 @@ export class AuthRepository {
         avatarUrl: data.avatarUrl,
         roleId: data.roleId,
         isActive: true, // Social users are active immediately
+        emailVerifiedAt: new Date(),
         socialAccounts: {
           create: {
             provider: data.provider,
@@ -162,6 +163,7 @@ export class AuthRepository {
         where: { id: userId },
         data: {
           isActive: true,
+          emailVerifiedAt: new Date(),
           ...(options?.clearPassword ? { password: null } : {}),
         },
         include: { role: true },
@@ -249,14 +251,14 @@ export class AuthRepository {
   async activateUser(userId: string) {
     return prisma.user.update({
       where: { id: userId },
-      data: { isActive: true },
+      data: { isActive: true, emailVerifiedAt: new Date() },
     });
   }
 
   async activateUserAndClearPassword(userId: string) {
     return prisma.user.update({
       where: { id: userId },
-      data: { isActive: true, password: null },
+      data: { isActive: true, emailVerifiedAt: new Date(), password: null },
     });
   }
 
@@ -286,6 +288,7 @@ export class AuthRepository {
         fullName: data.fullName,
         roleId: data.roleId,
         isActive: data.isActive,
+        emailVerifiedAt: data.isActive ? new Date() : null,
       },
     });
   }
@@ -546,6 +549,7 @@ export class AuthRepository {
           phoneNumber: userData.phoneNumber,
           roleId: userData.roleId,
           isActive: userData.isActive,
+          emailVerifiedAt: userData.isActive ? new Date() : null,
         },
       });
       await tx.verificationToken.create({
@@ -566,7 +570,7 @@ export class AuthRepository {
     return prisma.$transaction([
       prisma.user.update({
         where: { id: userId },
-        data: { isActive: true },
+        data: { isActive: true, emailVerifiedAt: new Date() },
       }),
       prisma.verificationToken.delete({
         where: { id: tokenId },

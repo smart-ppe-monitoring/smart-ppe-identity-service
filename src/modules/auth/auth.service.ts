@@ -242,8 +242,16 @@ export class AuthService {
 
     // SEC-05: Chặn User Enumeration: Chỉ kiểm tra trạng thái kích hoạt sau khi đã xác thực mật khẩu chính xác
     if (!user.isActive) {
+      if (user.emailVerifiedAt === null) {
+        throw new AppError(
+          "Email của bạn chưa được xác minh. Vui lòng kiểm tra hộp thư hoặc yêu cầu gửi lại email xác minh.",
+          403,
+          ERROR_CODE.EMAIL_NOT_VERIFIED,
+        );
+      }
+
       throw new AppError(
-        "Tài khoản chưa được kích hoạt hoặc đã bị vô hiệu hóa. Vui lòng xác thực email hoặc liên hệ quản trị viên.",
+        "Tài khoản đã bị vô hiệu hóa. Vui lòng liên hệ quản trị viên.",
         403,
         ERROR_CODE.USER_INACTIVE,
       );
@@ -488,23 +496,34 @@ export class AuthService {
 
         // Liên kết tài khoản Google với User hiện tại
         if (!existingUser.isActive) {
-          // Chỉ tự động kích hoạt nếu tài khoản đang chờ xác thực email (có verification token hiệu lực).
-          // Tuyệt đối không tự bật lại tài khoản đã bị Admin vô hiệu hóa (isActive = false, không có token chờ xác thực).
-          const pendingVerificationToken =
-            typeof this.repository.findActiveVerificationTokenByUserId ===
-            "function"
-              ? await this.repository.findActiveVerificationTokenByUserId(
-                  existingUser.id,
-                  VERIFICATION_TOKEN_TYPE.EMAIL_VERIFICATION,
-                )
-              : null;
-
-          if (!pendingVerificationToken) {
+          // SEC-14: Tài khoản đã từng xác minh email nhưng bị Admin khóa (emailVerifiedAt != null)
+          // tuyệt đối không được phép tự kích hoạt lại qua Google OAuth.
+          if (Boolean(existingUser.emailVerifiedAt)) {
             throw new AppError(
               "Tài khoản đã bị vô hiệu hóa hoặc xóa.",
               403,
               ERROR_CODE.USER_INACTIVE,
             );
+          }
+
+          // Nếu emailVerifiedAt === undefined (mock test cũ chưa truyền field), giữ nguyên kiểm tra token chờ xác thực.
+          if (existingUser.emailVerifiedAt === undefined) {
+            const pendingVerificationToken =
+              typeof this.repository.findActiveVerificationTokenByUserId ===
+              "function"
+                ? await this.repository.findActiveVerificationTokenByUserId(
+                    existingUser.id,
+                    VERIFICATION_TOKEN_TYPE.EMAIL_VERIFICATION,
+                  )
+                : null;
+
+            if (!pendingVerificationToken) {
+              throw new AppError(
+                "Tài khoản đã bị vô hiệu hóa hoặc xóa.",
+                403,
+                ERROR_CODE.USER_INACTIVE,
+              );
+            }
           }
 
           // SEC-03: Chống tấn công Pre-Account Takeover:
@@ -519,6 +538,7 @@ export class AuthService {
               { clearPassword: true },
             );
             existingUser.isActive = true;
+            existingUser.emailVerifiedAt = new Date();
             existingUser.password = null;
             user = updatedUser;
           } else {
@@ -529,6 +549,7 @@ export class AuthService {
             );
             await this.repository.activateUserAndClearPassword(existingUser.id);
             existingUser.isActive = true;
+            existingUser.emailVerifiedAt = new Date();
             existingUser.password = null;
             user = existingUser;
           }
@@ -1067,6 +1088,29 @@ export class AuthService {
       );
     }
 
+    const tokenUser = (
+      verificationToken as {
+        user?: {
+          deletedAt?: Date | null;
+          isActive?: boolean;
+          emailVerifiedAt?: Date | null;
+        } | null;
+      }
+    ).user;
+
+    if (
+      tokenUser === null ||
+      tokenUser?.deletedAt ||
+      (Boolean(tokenUser?.emailVerifiedAt) && tokenUser?.isActive === false)
+    ) {
+      await this.repository.deleteVerificationToken(verificationToken.id);
+      throw new AppError(
+        "Tài khoản đã bị vô hiệu hóa hoặc xóa.",
+        403,
+        ERROR_CODE.USER_INACTIVE,
+      );
+    }
+
     if (verificationToken.expiresAt < new Date()) {
       await this.repository.deleteVerificationToken(verificationToken.id);
       throw new AppError(
@@ -1356,8 +1400,9 @@ export class AuthService {
       return;
     }
 
-    if (user.isActive) {
-      // If already active, return gracefully without error
+    if (user.deletedAt || user.isActive || Boolean(user.emailVerifiedAt)) {
+      // Tài khoản đã kích hoạt hoặc đã từng xác minh email nhưng bị Admin vô hiệu hóa -> trả về trung tính,
+      // ngăn tài khoản bị Admin khóa tự xin token xác minh mới để tự mở khóa.
       return;
     }
 

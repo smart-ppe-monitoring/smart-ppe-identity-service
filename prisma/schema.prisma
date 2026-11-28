@@ -15,6 +15,7 @@ model User {
   avatarUrl            String?   @map("avatar_url")
   phoneNumber          String?   @unique @map("phone_number")
   isActive             Boolean   @default(false) @map("is_active")
+  emailVerifiedAt      DateTime? @map("email_verified_at")
   twoFactorEnabled     Boolean   @default(false) @map("two_factor_enabled")
   twoFactorSecret      String?   @map("two_factor_secret")
   twoFactorBackupCodes Json?     @map("two_factor_backup_codes")

@@ -580,6 +580,7 @@ async function main() {
         fullName: u.fullName,
         roleId: roleMap[u.role],
         isActive: true,
+        emailVerifiedAt: new Date(),
       },
     });
     console.log(`User ${u.email} upserted with role ${u.role}`);

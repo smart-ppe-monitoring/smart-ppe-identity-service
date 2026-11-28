@@ -209,6 +209,10 @@ export function registerAuthOpenApi(): void {
         },
       },
       401: { description: "Email hoặc mật khẩu không chính xác" },
+      403: {
+        description:
+          "Tài khoản chưa được phép đăng nhập: trả mã `EMAIL_NOT_VERIFIED` nếu email chưa xác minh (FE hiển thị nút gửi lại email xác minh) hoặc `USER_INACTIVE` nếu tài khoản bị quản trị viên khóa/vô hiệu hóa",
+      },
       429: { description: "Quá nhiều yêu cầu đăng nhập, vui lòng thử lại sau" },
     },
   });
