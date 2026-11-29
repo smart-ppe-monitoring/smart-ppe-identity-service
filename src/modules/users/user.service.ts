@@ -18,6 +18,7 @@ import {
   UpdateUserDto,
   AdminResetPasswordDto,
   AdminResetPasswordResponseDto,
+  SiteStaffItemDto,
 } from "./user.dto";
 import {
   eventBus,
@@ -28,6 +29,12 @@ import { WEBHOOK_EVENTS } from "../../common/constants/integration.constant";
 import { R2Service } from "../../common/services/r2.service";
 import { envConfig } from "../../config/env.config";
 import { integrationService } from "../integration/integration.service";
+
+const SITE_STAFF_ALLOWED_PERMISSIONS: readonly string[] = [
+  PERMISSIONS.PPE_INCIDENT_MANAGE,
+  PERMISSIONS.PPE_INCIDENT_REVIEW,
+  PERMISSIONS.USER_READ,
+];
 
 export class UserService {
   private readonly repository: UserRepository;
@@ -691,5 +698,67 @@ export class UserService {
    */
   async findIncidentNotificationRecipients(siteId?: string) {
     return this.repository.findIncidentNotificationRecipients(siteId);
+  }
+
+  /**
+   * Lấy danh sách nhân sự vận hành an toàn của công trường phục vụ điều phối sự cố.
+   * Áp dụng kiểm tra phạm vi công trường (Anti-BOLA) và kiểm tra quyền tối thiểu (Defense-in-Depth).
+   */
+  async findSiteStaff(
+    siteId: string,
+    caller?: {
+      id?: string;
+      role?: string | { name: string } | null;
+      siteId?: string | null;
+      siteIds?: string[];
+      permissions?: string[];
+    },
+  ): Promise<SiteStaffItemDto[]> {
+    if (!caller) {
+      throw new AppError(
+        "Bạn không có quyền truy cập danh sách nhân sự công trường",
+        403,
+        ERROR_CODE.FORBIDDEN,
+      );
+    }
+
+    const callerRoleName =
+      typeof caller.role === "string" ? caller.role : caller.role?.name;
+    const isAdmin = callerRoleName === ROLES.ADMIN;
+
+    if (!isAdmin) {
+      if (Array.isArray(caller.permissions)) {
+        const hasAllowedPermission = caller.permissions.some((perm) =>
+          SITE_STAFF_ALLOWED_PERMISSIONS.includes(perm),
+        );
+        if (!hasAllowedPermission) {
+          throw new AppError(
+            "Bạn không có quyền xem thông tin nhân sự điều phối sự cố",
+            403,
+            ERROR_CODE.FORBIDDEN,
+          );
+        }
+      }
+
+      const allowedSiteIds = new Set<string>();
+      if (Array.isArray(caller.siteIds)) {
+        for (const sid of caller.siteIds) {
+          if (sid) allowedSiteIds.add(sid);
+        }
+      }
+      if (caller.siteId) {
+        allowedSiteIds.add(caller.siteId);
+      }
+
+      if (!allowedSiteIds.has(siteId)) {
+        throw new AppError(
+          "Bạn không có quyền xem nhân sự của công trường này",
+          403,
+          ERROR_CODE.FORBIDDEN,
+        );
+      }
+    }
+
+    return this.repository.findSiteStaff(siteId);
   }
 }

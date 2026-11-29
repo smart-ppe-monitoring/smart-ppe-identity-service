@@ -7,6 +7,7 @@ import {
   userSessionParamsSchema,
   userDeviceParamsSchema,
   adminResetPasswordSchema,
+  siteStaffQuerySchema,
 } from "./user.validation";
 import { z } from "zod";
 
@@ -99,6 +100,54 @@ export function registerUserOpenApi(): void {
       },
       401: { description: "Chưa xác thực" },
       403: { description: "Không có quyền USER_READ" },
+    },
+  });
+
+  // GET /users/site-staff
+  openapiRegistry.registerPath({
+    method: "get",
+    path: "/users/site-staff",
+    tags: ["Users"],
+    summary:
+      "Danh sách nhân sự vận hành an toàn của công trường (Điều phối sự cố)",
+    description:
+      "Lấy danh sách nhân sự đang hoạt động (không bị xóa mềm, không thuộc vai trò USER hoặc ADMIN) thuộc công trường chỉ định theo siteId. Yêu cầu một trong các quyền PPE_INCIDENT_MANAGE, PPE_INCIDENT_REVIEW hoặc USER_READ; người dùng không phải ADMIN chỉ được truy vấn công trường nằm trong siteIds của mình.",
+    security: [{ BearerAuth: [] }],
+    request: {
+      query: siteStaffQuerySchema,
+    },
+    responses: {
+      200: {
+        description: "Lấy danh sách nhân sự công trường thành công",
+        content: {
+          "application/json": {
+            schema: z.object({
+              success: z.boolean().openapi({ example: true }),
+              data: z.array(
+                z.object({
+                  id: z.string().uuid(),
+                  fullName: z.string().nullable(),
+                  email: z.string().email().nullable(),
+                  phoneNumber: z.string().nullable(),
+                  role: z.object({
+                    name: z.string(),
+                  }),
+                  siteIds: z.array(z.string().uuid()),
+                  isActive: z.boolean(),
+                }),
+              ),
+            }),
+          },
+        },
+      },
+      401: { description: "Chưa xác thực" },
+      403: {
+        description:
+          "Không đủ quyền hoặc truy vấn công trường ngoài phạm vi siteIds",
+      },
+      422: {
+        description: "Thiếu siteId hoặc siteId không đúng định dạng UUID",
+      },
     },
   });
 

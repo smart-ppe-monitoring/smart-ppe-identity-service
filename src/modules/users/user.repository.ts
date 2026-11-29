@@ -3,7 +3,7 @@ import { prisma } from "../../database/prisma.client";
 import { ROLES } from "../../common/constants/role.constant";
 import { PERMISSIONS } from "../../common/constants/permission.constant";
 import { SYSTEM_TARGET_ID } from "../../common/constants/audit-log.constant";
-import { UserQueryDto, UserSummaryDto } from "./user.dto";
+import { UserQueryDto, UserSummaryDto, SiteStaffItemDto } from "./user.dto";
 import {
   calculatePaginationSkip,
   formatPaginationMeta,
@@ -73,6 +73,25 @@ const deviceSelect = {
   lastLoginAt: true,
   createdAt: true,
 } satisfies Prisma.UserDeviceSelect;
+
+const EXCLUDED_SITE_STAFF_ROLES: readonly string[] = [
+  ROLES.USER,
+  ROLES.ADMIN,
+];
+
+const siteStaffSelect = {
+  id: true,
+  fullName: true,
+  email: true,
+  phoneNumber: true,
+  role: {
+    select: {
+      name: true,
+    },
+  },
+  siteIds: true,
+  isActive: true,
+} satisfies Prisma.UserSelect;
 
 export class UserRepository {
   private readonly db: typeof prisma;
@@ -843,6 +862,27 @@ export class UserRepository {
       fullName: u.fullName,
       role: u.role?.name || null,
     }));
+  }
+
+  /**
+   * Lấy danh sách nhân sự vận hành an toàn đang hoạt động thuộc một công trường cụ thể,
+   * loại trừ vai trò USER thường và ADMIN hệ thống.
+   */
+  async findSiteStaff(siteId: string): Promise<SiteStaffItemDto[]> {
+    return this.db.user.findMany({
+      where: {
+        isActive: true,
+        deletedAt: null,
+        siteIds: { has: siteId },
+        role: {
+          name: {
+            notIn: [...EXCLUDED_SITE_STAFF_ROLES],
+          },
+        },
+      },
+      select: siteStaffSelect,
+      orderBy: [{ fullName: "asc" }, { email: "asc" }],
+    });
   }
 
   // ────── Audit Log ──────

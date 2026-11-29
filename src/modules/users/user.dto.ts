@@ -74,3 +74,19 @@ export interface UserResponseDto {
 export interface AdminResetPasswordResponseDto extends UserResponseDto {
   temporaryPassword?: string;
 }
+
+export interface SiteStaffQueryDto {
+  siteId: string;
+}
+
+export interface SiteStaffItemDto {
+  id: string;
+  fullName: string | null;
+  email: string | null;
+  phoneNumber: string | null;
+  role: {
+    name: string;
+  };
+  siteIds: string[];
+  isActive: boolean;
+}

@@ -17,6 +17,7 @@ import {
   userDeviceParamsSchema,
   adminResetPasswordSchema,
   internalIncidentRecipientsQuerySchema,
+  siteStaffQuerySchema,
 } from "./user.validation";
 import { PERMISSIONS } from "../../common/constants/permission.constant";
 
@@ -36,6 +37,18 @@ router.get(
   authMiddleware,
   requirePermission(PERMISSIONS.USER_READ),
   controller.getSummary,
+);
+// Site staff lookup for incident dispatch (MUST stay before /:id param route)
+router.get(
+  "/site-staff",
+  authMiddleware,
+  requireAnyPermission(
+    PERMISSIONS.PPE_INCIDENT_MANAGE,
+    PERMISSIONS.PPE_INCIDENT_REVIEW,
+    PERMISSIONS.USER_READ,
+  ),
+  validate(siteStaffQuerySchema, "query"),
+  controller.findSiteStaff,
 );
 // Internal M2M endpoint (MUST stay before /:id param route)
 router.get(

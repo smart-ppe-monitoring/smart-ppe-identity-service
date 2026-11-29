@@ -5,6 +5,7 @@ import {
   CreateUserDto,
   UpdateUserDto,
   AdminResetPasswordDto,
+  SiteStaffQueryDto,
 } from "./user.dto";
 
 export class UserController {
@@ -252,6 +253,16 @@ export class UserController {
           ? req.query.siteId.trim()
           : undefined;
       const data = await this.service.findIncidentNotificationRecipients(siteId);
+      res.json({ success: true, data });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  findSiteStaff = async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const { siteId } = req.query as unknown as SiteStaffQueryDto;
+      const data = await this.service.findSiteStaff(siteId, req.user);
       res.json({ success: true, data });
     } catch (error) {
       next(error);

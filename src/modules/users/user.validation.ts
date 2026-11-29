@@ -128,3 +128,10 @@ export const userDeviceParamsSchema = z.object({
 export const internalIncidentRecipientsQuerySchema = z.object({
   siteId: z.string().uuid("ID công trường siteId phải là UUID hợp lệ").optional(),
 });
+
+export const siteStaffQuerySchema = z.object({
+  siteId: z
+    .string({ required_error: "ID công trường siteId là bắt buộc" })
+    .uuid("ID công trường siteId phải là UUID hợp lệ")
+    .describe("ID công trường cần lấy danh sách nhân sự an toàn (UUID bắt buộc)"),
+});
