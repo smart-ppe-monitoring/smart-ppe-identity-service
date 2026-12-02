@@ -36,6 +36,7 @@ export type OutboxStatus = (typeof OUTBOX_STATUS)[keyof typeof OUTBOX_STATUS];
 
 export const EVENT_BUS_CONSTANTS = {
   DEFAULT_QUEUE_NAME: "events-backbone-queue",
+  IDENTITY_QUEUE_NAME: "events-identity-queue",
   NOTIFICATION_QUEUE_NAME: "events-notification-queue",
   DLQ_QUEUE_NAME: "events-dead-letter-queue",
   DEFAULT_MAX_ATTEMPTS: 5,

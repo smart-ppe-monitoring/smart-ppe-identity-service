@@ -114,7 +114,7 @@ export class EventBusService {
       };
 
       this.queue = new Queue<EventEnvelope>(
-        EVENT_BUS_CONSTANTS.DEFAULT_QUEUE_NAME,
+        EVENT_BUS_CONSTANTS.IDENTITY_QUEUE_NAME,
         queueOptions,
       );
 

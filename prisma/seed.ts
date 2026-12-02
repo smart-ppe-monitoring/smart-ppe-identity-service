@@ -126,6 +126,12 @@ const SYSTEM_PERMISSIONS = [
     action: "READ",
     description: "Xem nhật ký kiểm toán hệ thống",
   },
+  {
+    name: "AUDIT_LOG_EXPORT",
+    resource: "AUDIT_LOG",
+    action: "EXPORT",
+    description: "Xuất nhật ký kiểm toán hệ thống (CSV/JSON)",
+  },
 
   // System Maintenance
   {
@@ -350,6 +356,34 @@ const SYSTEM_PERMISSIONS = [
     resource: "PPE_MODEL",
     action: "MANAGE",
     description: "Quản lý triển khai, cập nhật mô hình AI",
+  },
+
+  // Message Broker & Event Ingestion
+  {
+    name: "PPE_BROKER_PUBLISH",
+    resource: "PPE_BROKER",
+    action: "PUBLISH",
+    description: "Phát hành sự kiện vào Message Broker (Kafka/EventBus)",
+  },
+  {
+    name: "PPE_BROKER_MANAGE",
+    resource: "PPE_BROKER",
+    action: "MANAGE",
+    description: "Quản lý cấu hình Message Broker và Dead-Letter Queue",
+  },
+
+  // Reliability, Idempotency & Fault Tolerance
+  {
+    name: "PPE_RELIABILITY_READ",
+    resource: "PPE_RELIABILITY",
+    action: "READ",
+    description: "Xem trạng thái Outbox, Retry và Idempotency",
+  },
+  {
+    name: "PPE_RELIABILITY_MANAGE",
+    resource: "PPE_RELIABILITY",
+    action: "MANAGE",
+    description: "Quản lý tái xử lý Outbox và phục hồi sự cố hệ thống",
   },
 ];
 

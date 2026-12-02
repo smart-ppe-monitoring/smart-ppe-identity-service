@@ -16,6 +16,7 @@ describe("GRP-P0-01: Identity envSchema & JwtKeyService production safety", () =
     ENCRYPTION_KEY: "c".repeat(32),
     GOOGLE_OAUTH_ALLOWED_REDIRECT_URIS: "https://fe-ppe.vercel.app/auth/callback",
     CORS_ALLOWED_ORIGINS: "https://fe-ppe.vercel.app",
+    GATEWAY_INTERNAL_SECRET: "g".repeat(32),
   };
 
   it("accepts JWT_ACCESS_PRIVATE_KEY_PATH and CORS_ALLOWED_ORIGINS in production", () => {

@@ -19,7 +19,7 @@ export class EventBusWorker {
 
   constructor(
     bus?: EventBusService,
-    queueName: string = EVENT_BUS_CONSTANTS.DEFAULT_QUEUE_NAME,
+    queueName: string = EVENT_BUS_CONSTANTS.IDENTITY_QUEUE_NAME,
   ) {
     this.bus = bus || eventBus;
     this.queueName = queueName;
@@ -89,4 +89,7 @@ export class EventBusWorker {
   }
 }
 
-export const eventBusWorker = new EventBusWorker();
+export const eventBusWorker = new EventBusWorker(
+  eventBus,
+  EVENT_BUS_CONSTANTS.IDENTITY_QUEUE_NAME,
+);

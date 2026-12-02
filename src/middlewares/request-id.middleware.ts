@@ -151,11 +151,27 @@ function isExemptedGatewayPath(req: Request): boolean {
   );
 }
 
+function isInsecureGatewaySecret(
+  secret: string | undefined,
+  isProduction: boolean,
+): boolean {
+  const trimmed = typeof secret === "string" ? secret.trim() : "";
+  if (trimmed.length === 0) return true;
+  if (!isProduction) return false;
+  const lower = trimmed.toLowerCase();
+  return (
+    trimmed.length < 32 ||
+    lower.includes("change_me") ||
+    lower.includes("change_in_production")
+  );
+}
+
 /**
  * Middleware xác thực bổ sung: chỉ cho phép request đến từ API Gateway tin cậy.
  * Dùng để bảo vệ các internal-only endpoint không cần public exposure.
  *
- * Nếu GATEWAY_INTERNAL_SECRET chưa cấu hình → middleware bỏ qua (không block).
+ * Trong môi trường production, bắt buộc cấu hình GATEWAY_INTERNAL_SECRET hợp lệ (fail-closed),
+ * trừ các endpoint public/liveness miễn trừ.
  * Khi bị từ chối, chuyển giao cho errorMiddleware qua AppError với ERROR_CODE.GATEWAY_REQUIRED.
  */
 export function requireGatewayOrigin(
@@ -163,9 +179,25 @@ export function requireGatewayOrigin(
   res: Response,
   next: NextFunction,
 ): void {
+  if (isExemptedGatewayPath(req)) {
+    return next();
+  }
+
   const secret = envConfig.gateway.internalSecret;
-  if (!secret || isExemptedGatewayPath(req)) {
-    // Secret chưa cấu hình hoặc endpoint public/liveness: bỏ qua kiểm tra (backward-compatible)
+  const isProduction =
+    envConfig.nodeEnv === "production" ||
+    process.env.NODE_ENV === "production";
+
+  if (isInsecureGatewaySecret(secret, isProduction)) {
+    if (isProduction) {
+      return next(
+        new AppError(
+          "Access denied: GATEWAY_INTERNAL_SECRET is missing or insecure in production.",
+          403,
+          ERROR_CODE.GATEWAY_REQUIRED,
+        ),
+      );
+    }
     return next();
   }
 
@@ -191,7 +223,24 @@ export function createRequireGatewayOrigin(secret: string) {
     res: Response,
     next: NextFunction,
   ): void {
-    if (!secret || isExemptedGatewayPath(req)) {
+    if (isExemptedGatewayPath(req)) {
+      return next();
+    }
+
+    const isProduction =
+      envConfig.nodeEnv === "production" ||
+      process.env.NODE_ENV === "production";
+
+    if (isInsecureGatewaySecret(secret, isProduction)) {
+      if (isProduction) {
+        return next(
+          new AppError(
+            "Access denied: GATEWAY_INTERNAL_SECRET is missing or insecure in production.",
+            403,
+            ERROR_CODE.GATEWAY_REQUIRED,
+          ),
+        );
+      }
       return next();
     }
     if (!isTrustedGatewayRequest(req, secret)) {
