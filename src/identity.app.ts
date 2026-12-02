@@ -28,10 +28,11 @@ app.use(
   helmet({
     contentSecurityPolicy: {
       directives: {
-        defaultSrc: ["'self'"],
-        scriptSrc: ["'self'", "'unsafe-inline'"],
-        styleSrc: ["'self'", "'unsafe-inline'"],
-        imgSrc: ["'self'", "data:", "https:"],
+        defaultSrc: ["'none'"],
+        scriptSrc: ["'none'"],
+        styleSrc: ["'none'"],
+        imgSrc: ["'none'"],
+        frameAncestors: ["'none'"],
       },
     },
   }),
@@ -76,6 +77,19 @@ app.use(cookieParser());
 import { docsRouter } from "./modules/docs/docs.router";
 
 if (envConfig.nodeEnv !== "production") {
+  app.use(
+    "/api/docs",
+    helmet({
+      contentSecurityPolicy: {
+        directives: {
+          defaultSrc: ["'self'"],
+          scriptSrc: ["'self'", "'unsafe-inline'"],
+          styleSrc: ["'self'", "'unsafe-inline'"],
+          imgSrc: ["'self'", "data:", "https:"],
+        },
+      },
+    }),
+  );
   app.use("/api/docs", docsRouter);
   app.get("/openapi.json", (_req, res) => res.status(200).json(swaggerSpec));
 

@@ -83,7 +83,7 @@ describe("ID-P0-01 Security Hardening", () => {
         id: delegatedUserId,
         email: "operator@example.com",
         roleId: customDelegatedRoleId,
-        role: { id: customDelegatedRoleId, name: ROLES.OPERATOR },
+        role: { id: customDelegatedRoleId, name: ROLES.SAFETY_OFFICER },
         isActive: true,
         deletedAt: null,
         emailVerifiedAt: new Date(),
@@ -98,7 +98,7 @@ describe("ID-P0-01 Security Hardening", () => {
         findByEmail: async () => null,
         findRoleById: async (roleId: string) => {
           if (roleId === adminRoleId) return { id: adminRoleId, name: ROLES.ADMIN };
-          if (roleId === customDelegatedRoleId) return { id: customDelegatedRoleId, name: ROLES.OPERATOR };
+          if (roleId === customDelegatedRoleId) return { id: customDelegatedRoleId, name: ROLES.SAFETY_OFFICER };
           return null;
         },
         findSessionById: async () => null,

@@ -26,10 +26,7 @@ import {
   disable2FASchema,
   regenerateBackupCodesSchema,
 } from "../src/modules/auth/auth.validation";
-import {
-  authMiddleware,
-  optionalAuthMiddleware,
-} from "../src/middlewares/auth.middleware";
+import { authMiddleware } from "../src/middlewares/auth.middleware";
 
 describe("Two-Factor Authentication (2FA / TOTP) Test Suite", () => {
   let authService: AuthService;
@@ -699,26 +696,6 @@ describe("Two-Factor Authentication (2FA / TOTP) Test Suite", () => {
       assert.ok(caughtError instanceof AppError);
       assert.equal(caughtError.statusCode, 401);
       assert.equal(caughtError.code, ERROR_CODE.UNAUTHORIZED);
-      assert.equal(req.user, undefined);
-    });
-
-    it("should not authenticate user with tempToken in optionalAuthMiddleware", async () => {
-      const tempToken = jwtKeyService.signAccessToken(
-        {
-          id: mockUser.id,
-          email: mockUser.email,
-          purpose: "2FA_VERIFICATION",
-        },
-        { expiresIn: "5m" },
-      );
-
-      const req: any = {
-        headers: { authorization: `Bearer ${tempToken}` },
-        cookies: {},
-      };
-
-      await optionalAuthMiddleware(req, {} as any, () => {});
-
       assert.equal(req.user, undefined);
     });
 

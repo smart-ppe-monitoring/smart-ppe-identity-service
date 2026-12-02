@@ -58,7 +58,7 @@ describe("Issue #9: Integration API Key Escalation, BullMQ Retry, WEBHOOKS_ENABL
           isActive: true,
           deletedAt: null,
           roleId: "r-operator",
-          roleName: ROLES.OPERATOR,
+          roleName: ROLES.SAFETY_OFFICER,
         }),
         getRolePermissions: async () =>
           new Set([PERMISSIONS.API_KEY_MANAGE, PERMISSIONS.USER_READ]),
@@ -113,7 +113,7 @@ describe("Issue #9: Integration API Key Escalation, BullMQ Retry, WEBHOOKS_ENABL
           isActive: true,
           deletedAt: null,
           roleId: "r-operator",
-          roleName: ROLES.OPERATOR,
+          roleName: ROLES.SAFETY_OFFICER,
         }),
         getRolePermissions: async () =>
           new Set([PERMISSIONS.API_KEY_MANAGE, PERMISSIONS.USER_READ]),
@@ -188,7 +188,7 @@ describe("Issue #9: Integration API Key Escalation, BullMQ Retry, WEBHOOKS_ENABL
             isActive: false,
             deletedAt: null,
             roleId: "r-op",
-            roleName: ROLES.OPERATOR,
+            roleName: ROLES.SAFETY_OFFICER,
           }),
           getRolePermissions: async () => new Set([PERMISSIONS.USER_READ]),
         },

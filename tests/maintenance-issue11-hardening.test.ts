@@ -122,7 +122,7 @@ describe("Issue #11: Maintenance IP/CIDR Validation, Admin Anti-Lockout & Timest
         assert.equal(lockout.success, false);
 
         const nonAdminOnly = schema.safeParse({
-          bypassRoles: [ROLES.OPERATOR],
+          bypassRoles: [ROLES.SAFETY_OFFICER],
           bypassPermissions: [PERMISSIONS.USER_READ],
         });
         assert.equal(nonAdminOnly.success, false);

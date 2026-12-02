@@ -32,7 +32,7 @@ describe("AuthService.refresh & Access Token Permissions Test Suite (SEC-15)", (
       id: userId,
       email: "operator@company.local",
       roleId,
-      role: { id: roleId, name: ROLES.OPERATOR },
+      role: { id: roleId, name: ROLES.SAFETY_OFFICER },
       isActive: true,
       deletedAt: null,
     };
@@ -66,7 +66,7 @@ describe("AuthService.refresh & Access Token Permissions Test Suite (SEC-15)", (
     const decoded = jwtKeyService.verifyAccessToken(result.accessToken) as any;
     assert.equal(decoded.id, userId);
     assert.equal(decoded.email, "operator@company.local");
-    assert.equal(decoded.role, ROLES.OPERATOR);
+    assert.equal(decoded.role, ROLES.SAFETY_OFFICER);
     assert.ok(Array.isArray(decoded.permissions), "permissions must be an array");
     assert.deepEqual(decoded.permissions.sort(), [
       PERMISSIONS.USER_READ,

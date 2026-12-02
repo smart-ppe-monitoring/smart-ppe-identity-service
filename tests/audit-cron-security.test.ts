@@ -37,7 +37,7 @@ describe("SEC-16, SEC-17 & SEC-18 Security Remediation Test Suite", () => {
         user: {
           id: "u-read-only-1",
           email: "readonly@company.local",
-          role: ROLES.OPERATOR,
+          role: ROLES.SAFETY_OFFICER,
           roleId: "r-read-only-1",
         },
       };
@@ -49,7 +49,7 @@ describe("SEC-16, SEC-17 & SEC-18 Security Remediation Test Suite", () => {
           isActive: true,
           deletedAt: null,
           roleId: "r-read-only-1",
-          roleName: ROLES.OPERATOR,
+          roleName: ROLES.SAFETY_OFFICER,
         },
         expiresAt: Date.now() + 60000,
       });
