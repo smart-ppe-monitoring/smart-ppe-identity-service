@@ -301,6 +301,24 @@ export class AuthService {
   /**
    * Tạo JWT tokens, quản lý phiên và ghi nhận thiết bị đăng nhập dùng chung cho các luồng xác thực.
    */
+  private async resolveRolePermissions(
+    roleName: string,
+    roleId?: string | null,
+  ): Promise<string[]> {
+    if (roleName === ROLES.ADMIN) {
+      return Object.values(PERMISSIONS);
+    }
+    if (!roleId) {
+      return [];
+    }
+    try {
+      const permsSet = await permissionCacheService.getRolePermissions(roleId);
+      return Array.from(permsSet);
+    } catch {
+      return [];
+    }
+  }
+
   private async issueAuthTokens(
     user: {
       id: string;
@@ -313,19 +331,10 @@ export class AuthService {
     },
     metadata?: { userAgent?: string; ipAddress?: string },
   ): Promise<LoginResponseDto> {
-    let userPermissions: string[] = [];
-    try {
-      if (user.role.name === "ADMIN") {
-        userPermissions = Object.values(PERMISSIONS);
-      } else if (user.roleId) {
-        const permsSet = await permissionCacheService.getRolePermissions(user.roleId);
-        userPermissions = Array.from(permsSet);
-      }
-    } catch {
-      if (user.role.name === "ADMIN") {
-        userPermissions = Object.values(PERMISSIONS);
-      }
-    }
+    const userPermissions = await this.resolveRolePermissions(
+      user.role.name,
+      user.roleId,
+    );
 
     const userSiteIds = Array.isArray(user.siteIds) ? user.siteIds : [];
     const userSiteId = userSiteIds.length > 0 ? userSiteIds[0] : null;
@@ -909,19 +918,10 @@ export class AuthService {
       );
     }
 
-    let userPermissions: string[] = [];
-    try {
-      if (user.role.name === "ADMIN") {
-        userPermissions = Object.values(PERMISSIONS);
-      } else if (user.roleId) {
-        const permsSet = await permissionCacheService.getRolePermissions(user.roleId);
-        userPermissions = Array.from(permsSet);
-      }
-    } catch {
-      if (user.role.name === "ADMIN") {
-        userPermissions = Object.values(PERMISSIONS);
-      }
-    }
+    const userPermissions = await this.resolveRolePermissions(
+      user.role.name,
+      user.roleId,
+    );
 
     const userSiteIds = Array.isArray(user.siteIds) ? user.siteIds : [];
     const userSiteId = userSiteIds.length > 0 ? userSiteIds[0] : null;
@@ -997,8 +997,9 @@ export class AuthService {
       throw new AppError("User not found", 404, ERROR_CODE.NOT_FOUND);
     }
 
-    const permissions = Array.from(
-      await permissionCacheService.getRolePermissions(user.roleId),
+    const permissions = await this.resolveRolePermissions(
+      user.role.name,
+      user.roleId,
     );
 
     const userSiteIds = Array.isArray((user as any).siteIds) ? (user as any).siteIds : [];
@@ -1062,24 +1063,17 @@ export class AuthService {
       token,
       expiresAt,
       async (tx, createdUser) => {
-        // True Transactional Outbox: Write outbox event in the same interactive transaction
-        await this.eventBus
-          .publish(
-            EVENT_NAMES.AUTH_USER_REGISTERED,
-            {
-              userId: createdUser.id,
-              email,
-              fullName: fullName || null,
-              verifyToken: token,
-            },
-            { tx, aggregateId: createdUser.id },
-          )
-          .catch((err) => {
-            console.warn(
-              "[AuthService] Failed to publish auth.user_registered event:",
-              err?.message || err,
-            );
-          });
+        // True Transactional Outbox: lỗi outbox phải lan truyền để rollback toàn bộ giao dịch atomically
+        await this.eventBus.publish(
+          EVENT_NAMES.AUTH_USER_REGISTERED,
+          {
+            userId: createdUser.id,
+            email,
+            fullName: fullName || null,
+            verifyToken: token,
+          },
+          { tx, aggregateId: createdUser.id },
+        );
       },
     );
 
@@ -1339,24 +1333,17 @@ export class AuthService {
       token,
       expiresAt,
       async (tx) => {
-        // True Transactional Outbox: Write outbox event in the same interactive transaction
-        await this.eventBus
-          .publish(
-            EVENT_NAMES.AUTH_PASSWORD_RESET_REQUESTED,
-            {
-              userId: user.id,
-              email: userEmail,
-              resetToken: token,
-              ip: metadata?.ipAddress,
-            },
-            { tx, aggregateId: user.id },
-          )
-          .catch((err) => {
-            console.warn(
-              "[AuthService] Failed to publish auth.password_reset_requested event:",
-              err?.message || err,
-            );
-          });
+        // True Transactional Outbox: lỗi outbox phải rollback token tương ứng
+        await this.eventBus.publish(
+          EVENT_NAMES.AUTH_PASSWORD_RESET_REQUESTED,
+          {
+            userId: user.id,
+            email: userEmail,
+            resetToken: token,
+            ip: metadata?.ipAddress,
+          },
+          { tx, aggregateId: user.id },
+        );
       },
     );
 
@@ -1456,24 +1443,17 @@ export class AuthService {
       expiresAt,
       async (tx) => {
         eventPublished = true;
-        // True Transactional Outbox: Write outbox event in the same interactive transaction
-        await this.eventBus
-          .publish(
-            EVENT_NAMES.AUTH_VERIFICATION_REQUESTED,
-            {
-              userId: user.id,
-              email: userEmail,
-              fullName: user.fullName || null,
-              verifyToken: token,
-            },
-            { tx, aggregateId: user.id },
-          )
-          .catch((err) => {
-            console.warn(
-              "[AuthService] Failed to publish auth.verification_requested event:",
-              err?.message || err,
-            );
-          });
+        // True Transactional Outbox: lỗi outbox phải rollback token tương ứng
+        await this.eventBus.publish(
+          EVENT_NAMES.AUTH_VERIFICATION_REQUESTED,
+          {
+            userId: user.id,
+            email: userEmail,
+            fullName: user.fullName || null,
+            verifyToken: token,
+          },
+          { tx, aggregateId: user.id },
+        );
       },
     );
 
@@ -1726,24 +1706,17 @@ export class AuthService {
       expiresAt,
       async (tx) => {
         eventPublished = true;
-        // True Transactional Outbox: Write outbox event in the same interactive transaction
-        await this.eventBus
-          .publish(
-            EVENT_NAMES.AUTH_DEACTIVATION_REQUESTED,
-            {
-              userId,
-              email: userEmail,
-              fullName: user.fullName || null,
-              deactivationToken: token,
-            },
-            { tx, aggregateId: userId },
-          )
-          .catch((err) => {
-            console.warn(
-              "[AuthService] Failed to publish auth.deactivation_requested event:",
-              err?.message || err,
-            );
-          });
+        // True Transactional Outbox: lỗi outbox phải rollback token tương ứng
+        await this.eventBus.publish(
+          EVENT_NAMES.AUTH_DEACTIVATION_REQUESTED,
+          {
+            userId,
+            email: userEmail,
+            fullName: user.fullName || null,
+            deactivationToken: token,
+          },
+          { tx, aggregateId: userId },
+        );
       },
     );
 

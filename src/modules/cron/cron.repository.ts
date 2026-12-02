@@ -238,8 +238,12 @@ export class CronRepository {
         return null;
       }
       return record.value as unknown as StoredCronJobConfig;
-    } catch {
-      return null;
+    } catch (err: any) {
+      console.error(
+        `[CronRepository] Failed to read cron job config '${jobName}' from DB:`,
+        err?.message || err,
+      );
+      throw err;
     }
   }
 

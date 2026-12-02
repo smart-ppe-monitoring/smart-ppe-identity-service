@@ -45,6 +45,7 @@ router.get(
   requireAnyPermission(
     PERMISSIONS.PPE_INCIDENT_MANAGE,
     PERMISSIONS.PPE_INCIDENT_REVIEW,
+    PERMISSIONS.PPE_INCIDENT_READ,
     PERMISSIONS.USER_READ,
   ),
   validate(siteStaffQuerySchema, "query"),

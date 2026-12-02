@@ -16,6 +16,23 @@ import {
 import { buildTsQuery } from "../../common/helpers/fts.helper";
 import { MAX_PERMISSION_LIST_LIMIT } from "../../common/constants/permission.constant";
 
+function parseAuditDateBound(
+  rawDate: string | undefined,
+  boundary: "startOfDay" | "endOfDay",
+): Date | null {
+  if (!rawDate) return null;
+  if (VIETNAM_DATE_REGEX.test(rawDate) || ISO_DATE_REGEX.test(rawDate)) {
+    try {
+      return getVietnamDayRange(rawDate)[boundary];
+    } catch {
+      const parsed = new Date(rawDate);
+      return isNaN(parsed.getTime()) ? null : parsed;
+    }
+  }
+  const parsed = new Date(rawDate);
+  return isNaN(parsed.getTime()) ? null : parsed;
+}
+
 export class RbacRepository {
   private readonly db: typeof prisma;
 
@@ -205,6 +222,7 @@ export class RbacRepository {
     return this.db.permission.findMany({
       where,
       orderBy: [{ resource: "asc" }, { action: "asc" }],
+      take: MAX_PERMISSION_LIST_LIMIT,
     });
   }
 
@@ -312,42 +330,13 @@ export class RbacRepository {
     } = query || {};
 
     const createdAtFilter: Prisma.DateTimeFilter = {};
-    if (startDate) {
-      if (
-        VIETNAM_DATE_REGEX.test(startDate) ||
-        ISO_DATE_REGEX.test(startDate)
-      ) {
-        try {
-          createdAtFilter.gte = getVietnamDayRange(startDate).startOfDay;
-        } catch {
-          const parsedStart = new Date(startDate);
-          if (!isNaN(parsedStart.getTime())) {
-            createdAtFilter.gte = parsedStart;
-          }
-        }
-      } else {
-        const parsedStart = new Date(startDate);
-        if (!isNaN(parsedStart.getTime())) {
-          createdAtFilter.gte = parsedStart;
-        }
-      }
+    const parsedStartDate = parseAuditDateBound(startDate, "startOfDay");
+    if (parsedStartDate) {
+      createdAtFilter.gte = parsedStartDate;
     }
-    if (endDate) {
-      if (VIETNAM_DATE_REGEX.test(endDate) || ISO_DATE_REGEX.test(endDate)) {
-        try {
-          createdAtFilter.lte = getVietnamDayRange(endDate).endOfDay;
-        } catch {
-          const parsedEnd = new Date(endDate);
-          if (!isNaN(parsedEnd.getTime())) {
-            createdAtFilter.lte = parsedEnd;
-          }
-        }
-      } else {
-        const parsedEnd = new Date(endDate);
-        if (!isNaN(parsedEnd.getTime())) {
-          createdAtFilter.lte = parsedEnd;
-        }
-      }
+    const parsedEndDate = parseAuditDateBound(endDate, "endOfDay");
+    if (parsedEndDate) {
+      createdAtFilter.lte = parsedEndDate;
     }
 
     const conditions: Prisma.AuditLogWhereInput[] = [];
@@ -433,18 +422,13 @@ export class RbacRepository {
     if (query.targetId) {
       whereConditions.push(Prisma.sql`a.target_id = ${query.targetId}`);
     }
-    if (query.startDate) {
-      const start = new Date(query.startDate);
-      if (!isNaN(start.getTime())) {
-        whereConditions.push(Prisma.sql`a.created_at >= ${start}`);
-      }
+    const ftsStart = parseAuditDateBound(query.startDate, "startOfDay");
+    if (ftsStart) {
+      whereConditions.push(Prisma.sql`a.created_at >= ${ftsStart}`);
     }
-    if (query.endDate) {
-      const end = new Date(query.endDate);
-      if (!isNaN(end.getTime())) {
-        end.setHours(23, 59, 59, 999);
-        whereConditions.push(Prisma.sql`a.created_at <= ${end}`);
-      }
+    const ftsEnd = parseAuditDateBound(query.endDate, "endOfDay");
+    if (ftsEnd) {
+      whereConditions.push(Prisma.sql`a.created_at <= ${ftsEnd}`);
     }
 
     const whereClause = Prisma.sql`WHERE ${Prisma.join(whereConditions, " AND ")}`;

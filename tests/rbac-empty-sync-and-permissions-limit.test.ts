@@ -169,7 +169,7 @@ describe("Issue #5: RBAC Empty Sync (min(0)) & Permissions Catalog Limit", () =>
 
       assert.strictEqual(Array.isArray(res), true);
       assert.strictEqual((res as any[]).length, 120);
-      assert.strictEqual(capturedArgs.take, undefined);
+      assert.strictEqual(capturedArgs.take, 500);
       assert.strictEqual(capturedArgs.skip, undefined);
     });
 

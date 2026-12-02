@@ -16,7 +16,13 @@ export class HealthService {
   ) {}
 
   private getHealthRedisClient(): IORedis | null {
-    if (!envConfig.redis.enabled) return null;
+    if (
+      !envConfig.redis.enabled ||
+      process.env.NODE_ENV === "test" ||
+      Boolean(process.env.NODE_TEST_CONTEXT)
+    ) {
+      return null;
+    }
     if (!this.healthRedisClient) {
       this.healthRedisClient = new IORedis({
         host: envConfig.redis.host,
@@ -25,12 +31,23 @@ export class HealthService {
         connectTimeout: 2000,
         lazyConnect: true,
         maxRetriesPerRequest: 1,
-        retryStrategy: () => 1000,
+        retryStrategy: (times) => (times > 5 ? null : Math.min(times * 500, 5000)),
       });
       this.healthRedisClient.on("error", () => {});
       this.healthRedisClient.connect().catch(() => {});
     }
     return this.healthRedisClient;
+  }
+
+  async close(): Promise<void> {
+    if (this.healthRedisClient) {
+      try {
+        this.healthRedisClient.disconnect();
+      } catch {
+        // Ignore disconnect errors on shutdown
+      }
+      this.healthRedisClient = null;
+    }
   }
 
   getHealth(): HealthStatusDto {

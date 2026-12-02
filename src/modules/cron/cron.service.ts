@@ -129,7 +129,9 @@ export class CronService {
     return {};
   }
 
-  private async ensureConfigsLoaded(): Promise<void> {
+  private async ensureConfigsLoaded(
+    options: { throwOnError?: boolean } = {},
+  ): Promise<void> {
     if (this.configsLoaded) return;
     if (this.configsLoadPromise) {
       return this.configsLoadPromise;
@@ -182,6 +184,9 @@ export class CronService {
           "[CronService] Failed to load cron job configs from DB:",
           err?.message || err,
         );
+        if (options.throwOnError) {
+          throw err;
+        }
       } finally {
         if (this.configsLoadPromise === loadPromise) {
           this.configsLoadPromise = undefined;
@@ -259,7 +264,7 @@ export class CronService {
    * Nạp toàn bộ cấu hình cron job từ CSDL và đồng bộ vào BullMQ khi server khởi động
    */
   async syncSchedulers(): Promise<void> {
-    await this.ensureConfigsLoaded();
+    await this.ensureConfigsLoaded({ throwOnError: true });
     const scheduleMap: Partial<
       Record<
         CronJobName,
@@ -324,7 +329,7 @@ export class CronService {
       );
     }
 
-    await this.ensureConfigsLoaded();
+    await this.ensureConfigsLoaded({ throwOnError: true });
     const prev = this.jobConfigs.get(jobName)!;
 
     const nextCron = dto.schedule
@@ -392,7 +397,7 @@ export class CronService {
     jobName: CronJobName,
     actorContext?: { actorId?: string; ipAddress?: string; userAgent?: string },
   ): Promise<ToggleCronJobResultDto> {
-    await this.ensureConfigsLoaded();
+    await this.ensureConfigsLoaded({ throwOnError: true });
     const current = this.jobConfigs.get(jobName) || {
       cron: DEFAULT_CRON_SCHEDULES[jobName].cron,
       description: DEFAULT_CRON_SCHEDULES[jobName].description,
@@ -635,7 +640,13 @@ export class CronService {
     const outboxCutoff = new Date(Date.now() - 24 * 60 * 60 * 1000);
     const outboxDeleted = await outboxRepository
       .deletePublishedOlderThan(outboxCutoff)
-      .catch(() => 0);
+      .catch((err: any) => {
+        console.warn(
+          "[CronService] Failed to clean up old published outbox events:",
+          err?.message || err,
+        );
+        return 0;
+      });
 
     const totalDeleted =
       result.refreshTokensCount +
@@ -791,7 +802,7 @@ export class CronService {
       );
     }
 
-    await this.ensureConfigsLoaded();
+    await this.ensureConfigsLoaded({ throwOnError: true });
     const configuredDefaults =
       this.jobConfigs.get(jobName)?.defaultParams || {};
     const effectiveParams: Record<string, unknown> = {

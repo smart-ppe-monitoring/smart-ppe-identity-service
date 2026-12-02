@@ -249,31 +249,27 @@ describe("Issue #14: GET /api/v1/users/site-staff?siteId=", () => {
       assert.deepStrictEqual(captured, []);
     });
 
-    it("should reject caller having only PPE_INCIDENT_READ with 403 FORBIDDEN (PII guard)", async () => {
+    it("allows caller having only PPE_INCIDENT_READ with PII fields redacted (email=null, phoneNumber=null)", async () => {
       const captured: string[] = [];
       const service = createServiceWithMockRepo(captured);
 
-      await assert.rejects(
-        async () => {
-          await service.findSiteStaff(siteIdA, {
-            id: "viewer-1",
-            role: "VIEWER",
-            siteIds: [siteIdA],
-            permissions: [PERMISSIONS.PPE_INCIDENT_READ],
-          });
-        },
-        (err: any) => {
-          assert.strictEqual(err.statusCode, 403);
-          assert.strictEqual(err.code, ERROR_CODE.FORBIDDEN);
-          return true;
-        },
-      );
-      assert.deepStrictEqual(captured, []);
+      const staff = await service.findSiteStaff(siteIdA, {
+        id: "viewer-1",
+        role: "VIEWER",
+        siteIds: [siteIdA],
+        permissions: [PERMISSIONS.PPE_INCIDENT_READ],
+      });
+      assert.deepStrictEqual(captured, [siteIdA]);
+      assert.ok(staff.length > 0);
+      for (const item of staff) {
+        assert.strictEqual(item.email, null);
+        assert.strictEqual(item.phoneNumber, null);
+      }
     });
   });
 
   describe("5. Middleware Permission & Controller Pipeline (Unit)", () => {
-    it("requireAnyPermission blocks PPE_INCIDENT_READ-only caller with 403 and allows PPE_INCIDENT_MANAGE/REVIEW/USER_READ", async () => {
+    it("requireAnyPermission allows PPE_INCIDENT_READ/MANAGE/REVIEW/USER_READ and blocks unrelated perms", async () => {
       const userIdReadOnly = "018f0000-0000-7000-8000-000000000201";
       const userIdManager = "018f0000-0000-7000-8000-000000000202";
       const userIdOfficer = "018f0000-0000-7000-8000-000000000203";
@@ -329,10 +325,11 @@ describe("Issue #14: GET /api/v1/users/site-staff?siteId=", () => {
       const middleware = requireAnyPermission(
         PERMISSIONS.PPE_INCIDENT_MANAGE,
         PERMISSIONS.PPE_INCIDENT_REVIEW,
+        PERMISSIONS.PPE_INCIDENT_READ,
         PERMISSIONS.USER_READ,
       );
 
-      // Caller with only PPE_INCIDENT_READ must receive 403 FORBIDDEN
+      // Caller with PPE_INCIDENT_READ is allowed at route level (PII masked in service)
       let readOnlyErr: any;
       await middleware(
         {
@@ -349,8 +346,7 @@ describe("Issue #14: GET /api/v1/users/site-staff?siteId=", () => {
           readOnlyErr = err;
         },
       );
-      assert.strictEqual(readOnlyErr?.statusCode, 403);
-      assert.strictEqual(readOnlyErr?.code, ERROR_CODE.FORBIDDEN);
+      assert.strictEqual(readOnlyErr, undefined);
 
       // Callers with PPE_INCIDENT_MANAGE, PPE_INCIDENT_REVIEW, or USER_READ pass
       for (const u of [
@@ -930,7 +926,7 @@ describe("Issue #14: GET /api/v1/users/site-staff?siteId=", () => {
       assert.strictEqual(res.body.code, ERROR_CODE.FORBIDDEN);
     });
 
-    it("User with ONLY PPE_INCIDENT_READ receives 403 FORBIDDEN and cannot harvest email/phoneNumber", async (t) => {
+    it("User with ONLY PPE_INCIDENT_READ receives 200 with email & phoneNumber redacted to null (cannot harvest PII)", async (t) => {
       if (!dbAvailable) {
         t.skip("PostgreSQL ppe_identity_db is unavailable");
         return;
@@ -940,9 +936,12 @@ describe("Issue #14: GET /api/v1/users/site-staff?siteId=", () => {
         `/api/v1/users/site-staff?siteId=${liveSiteA}`,
         readOnlyToken,
       );
-      assert.strictEqual(res.status, 403);
-      assert.strictEqual(res.body.code, ERROR_CODE.FORBIDDEN);
-      assert.strictEqual(res.body.data, undefined);
+      assert.strictEqual(res.status, 200);
+      assert.strictEqual(Array.isArray(res.body.data), true);
+      for (const row of res.body.data as any[]) {
+        assert.strictEqual(row.email, null);
+        assert.strictEqual(row.phoneNumber, null);
+      }
     });
 
     it("ADMIN with empty siteIds receives 200 for siteA and still excludes ADMIN and USER rows", async (t) => {

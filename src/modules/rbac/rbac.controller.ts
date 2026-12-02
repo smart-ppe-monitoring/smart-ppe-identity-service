@@ -189,6 +189,8 @@ export class RbacController {
     try {
       const query = req.query as unknown as AuditLogQueryDto;
       const result = await this.service.findAllAuditLogs(query);
+      res.setHeader("Deprecation", "true");
+      res.setHeader("Link", '</api/v1/audit-logs>; rel="successor-version"');
       res.json({ success: true, ...result });
     } catch (error) {
       next(error);

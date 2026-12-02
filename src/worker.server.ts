@@ -25,6 +25,8 @@ import { notificationSubscriber } from "./common/subscribers/notification.subscr
 import { authCleanupSubscriber } from "./common/subscribers/auth-cleanup.subscriber";
 import { storageCleanupSubscriber } from "./common/subscribers/storage-cleanup.subscriber";
 import { eventBus } from "./common/services/event-bus.service";
+import { healthService } from "./modules/health/health.service";
+import { closeSharedRateLimitRedisClient } from "./middlewares/rate-limit.middleware";
 import { prisma } from "./database/prisma.client";
 
 /**
@@ -118,6 +120,8 @@ export async function handleWorkerShutdown(signal: string): Promise<void> {
     await maintenanceCacheService.close();
     await systemConfigService.close();
     await permissionCacheService.close();
+    await healthService.close();
+    await closeSharedRateLimitRedisClient();
     console.log("[Worker Server] Redis & Queue connections closed.");
 
     // 3. Disconnect Prisma DB client

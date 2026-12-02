@@ -72,6 +72,7 @@ export class SystemConfigRepository {
     return prisma.systemConfig.findMany({
       where,
       orderBy: [{ category: "asc" }, { key: "asc" }],
+      take: 500,
     });
   }
 
@@ -100,6 +101,8 @@ export class SystemConfigRepository {
         category: true,
         description: true,
       },
+      orderBy: [{ category: "asc" }, { key: "asc" }],
+      take: 500,
     });
   }
 

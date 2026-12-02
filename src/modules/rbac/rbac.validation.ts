@@ -17,6 +17,10 @@ export const createRoleSchema = z.object({
   description: z.string().max(255, "Mô tả tối đa 255 ký tự").optional(),
   permissionIds: z
     .array(z.string().uuid("Permission ID không hợp lệ"))
+    .max(
+      MAX_PERMISSION_LIST_LIMIT,
+      `Số lượng permission không được vượt quá ${MAX_PERMISSION_LIST_LIMIT}`,
+    )
     .optional(),
 });
 
@@ -37,6 +41,10 @@ export const assignPermissionsSchema = z.object({
   permissionIds: z
     .array(z.string().uuid("Permission ID không hợp lệ"))
     .min(0)
+    .max(
+      MAX_PERMISSION_LIST_LIMIT,
+      `Số lượng permission không được vượt quá ${MAX_PERMISSION_LIST_LIMIT}`,
+    )
     .describe(
       "Danh sách permission ID cần đồng bộ cho vai trò (cho phép mảng rỗng [] đối với Custom Role để gỡ toàn bộ quyền)",
     ),

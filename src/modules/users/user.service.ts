@@ -37,6 +37,13 @@ import { integrationService } from "../integration/integration.service";
 const SITE_STAFF_ALLOWED_PERMISSIONS: readonly string[] = [
   PERMISSIONS.PPE_INCIDENT_MANAGE,
   PERMISSIONS.PPE_INCIDENT_REVIEW,
+  PERMISSIONS.PPE_INCIDENT_READ,
+  PERMISSIONS.USER_READ,
+];
+
+const SITE_STAFF_PII_PERMISSIONS: readonly string[] = [
+  PERMISSIONS.PPE_INCIDENT_MANAGE,
+  PERMISSIONS.PPE_INCIDENT_REVIEW,
   PERMISSIONS.USER_READ,
 ];
 
@@ -839,6 +846,22 @@ export class UserService {
       }
     }
 
-    return this.repository.findSiteStaff(siteId);
+    const staff = await this.repository.findSiteStaff(siteId);
+
+    const canViewStaffPii =
+      isAdmin ||
+      !Array.isArray(caller.permissions) ||
+      caller.permissions.some((perm) =>
+        SITE_STAFF_PII_PERMISSIONS.includes(perm),
+      );
+    if (canViewStaffPii) {
+      return staff;
+    }
+
+    return staff.map((item) => ({
+      ...item,
+      email: null as unknown as string,
+      phoneNumber: null,
+    }));
   }
 }

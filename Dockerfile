@@ -3,9 +3,9 @@ FROM node:22-alpine AS deps
 RUN apk add --no-cache libc6-compat openssl git
 WORKDIR /app
 RUN corepack enable && corepack prepare pnpm@9.15.0 --activate
-COPY package.json ./
+COPY package.json pnpm-lock.yaml ./
 COPY prisma ./prisma/
-RUN pnpm install
+RUN pnpm install --frozen-lockfile
 
 # ── Stage 2: builder ──
 FROM node:22-alpine AS builder

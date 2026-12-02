@@ -16,6 +16,9 @@ import { maintenanceCacheService } from "./common/services/maintenance-cache.ser
 import { systemConfigService } from "./modules/system-config/system-config.service";
 import { sseManagerService } from "./common/services/sse-manager.service";
 import { permissionCacheService } from "./common/services/permission-cache.service";
+import { eventBus } from "./common/services/event-bus.service";
+import { healthService } from "./modules/health/health.service";
+import { closeSharedRateLimitRedisClient } from "./middlewares/rate-limit.middleware";
 import { prisma } from "./database/prisma.client";
 
 const PORT = envConfig.port;
@@ -84,6 +87,9 @@ export async function handleApiShutdown(signal: string): Promise<void> {
     await maintenanceCacheService.close();
     await systemConfigService.close();
     await permissionCacheService.close();
+    await eventBus.close();
+    await healthService.close();
+    await closeSharedRateLimitRedisClient();
     console.log("[API Server] SSE, Redis & Queue connections closed.");
 
     // 4. Disconnect Prisma DB client
