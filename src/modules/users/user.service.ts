@@ -52,29 +52,36 @@ export class UserService {
   }
 
   /**
-   * Kiểm tra người dùng có giữ vai trò hoặc đặc quyền quản trị hệ thống hay không:
-   * 1. Có tên vai trò khớp với ROLES.ADMIN
-   * 2. Hoặc vai trò sở hữu các quyền quản trị then chốt (USER_ROLE_ASSIGN, ROLE_PERMISSION_ASSIGN)
+   * Kiểm tra người dùng có giữ vai trò Quản trị viên hệ thống (ROLES.ADMIN) hay không.
+   * SEC: Tuyệt đối không suy diễn vai trò Admin từ các quyền ủy quyền như USER_ROLE_ASSIGN
+   * hay ROLE_PERMISSION_ASSIGN để ngăn leo thang đặc quyền theo chiều dọc (ID-P0-01).
    */
-  async isAdministrativeUser(user: {
-    roleId?: string | null;
-    role?: { name: string } | string | null;
-  }): Promise<boolean> {
-    const roleName =
+  async isAdministrativeUser(
+    user:
+      | {
+          roleId?: string | null;
+          role?: { name: string } | string | null;
+        }
+      | null
+      | undefined,
+  ): Promise<boolean> {
+    if (!user) {
+      return false;
+    }
+
+    let roleName =
       typeof user.role === "string" ? user.role : user.role?.name;
-    if (roleName === ROLES.ADMIN) {
-      return true;
+
+    if (
+      !roleName &&
+      user.roleId &&
+      typeof (this.repository as any).findRoleById === "function"
+    ) {
+      const role = await (this.repository as any).findRoleById(user.roleId);
+      roleName = role?.name;
     }
-    if (user.roleId) {
-      const permissions = await permissionCacheService.getRolePermissions(
-        user.roleId,
-      );
-      return (
-        permissions.has(PERMISSIONS.USER_ROLE_ASSIGN) ||
-        permissions.has(PERMISSIONS.ROLE_PERMISSION_ASSIGN)
-      );
-    }
-    return false;
+
+    return roleName === ROLES.ADMIN;
   }
 
   async getSummary(): Promise<UserSummaryDto> {

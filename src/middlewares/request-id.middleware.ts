@@ -103,21 +103,51 @@ export function createRequestIdMiddleware(secret: string) {
   };
 }
 
+function normalizePathname(rawUrl?: string): string {
+  if (!rawUrl) return "";
+  const withoutQuery = rawUrl.split("?")[0].split("#")[0];
+  if (withoutQuery.length > 1 && withoutQuery.endsWith("/")) {
+    return withoutQuery.slice(0, -1);
+  }
+  return withoutQuery;
+}
+
+const EXEMPTED_GATEWAY_EXACT_PATHS = new Set<string>([
+  "/health",
+  "/api/v1/health",
+  "/.well-known/jwks.json",
+  "/api/v1/.well-known/jwks.json",
+  "/.well-known/security.txt",
+  "/security.txt",
+  "/api/v1/.well-known/security.txt",
+  "/api/v1/security.txt",
+  "/openapi.json",
+  "/api/v1/openapi.json",
+  "/api/docs",
+  "/api-docs",
+]);
+
+const EXEMPTED_GATEWAY_PREFIX_PATHS: readonly string[] = [
+  "/health/",
+  "/api/v1/health/",
+  "/api/docs/",
+  "/api-docs/",
+];
+
+function isMatchesExemptedPathname(pathname: string): boolean {
+  if (!pathname) return false;
+  if (EXEMPTED_GATEWAY_EXACT_PATHS.has(pathname)) return true;
+  return EXEMPTED_GATEWAY_PREFIX_PATHS.some((prefix) =>
+    pathname.startsWith(prefix),
+  );
+}
+
 function isExemptedGatewayPath(req: Request): boolean {
-  const path = req.path || "";
-  const originalUrl = req.originalUrl || "";
+  const pathOnly = normalizePathname(req.path);
+  const originalPathOnly = normalizePathname(req.originalUrl);
   return (
-    path === "/health" ||
-    path.startsWith("/health/") ||
-    originalUrl === "/health" ||
-    originalUrl.startsWith("/health/") ||
-    originalUrl === "/api/v1/health" ||
-    originalUrl.startsWith("/api/v1/health/") ||
-    path === "/.well-known/jwks.json" ||
-    originalUrl.includes("/.well-known/jwks.json") ||
-    originalUrl.includes("security.txt") ||
-    originalUrl.startsWith("/api/docs") ||
-    originalUrl === "/openapi.json"
+    isMatchesExemptedPathname(pathOnly) ||
+    isMatchesExemptedPathname(originalPathOnly)
   );
 }
 

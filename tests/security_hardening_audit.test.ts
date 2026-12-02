@@ -48,6 +48,7 @@ async function runSecurityVerification() {
     role: "ADMIN",
     roleId: "0192e200-0000-7000-8000-000000000001",
     permissions: ["*"],
+    purpose: "ACCESS",
   };
 
   // Ký giả mạo bằng HS256 với chuỗi Public Key làm HMAC secret (Khai thác kinh điển Algorithm Confusion)
