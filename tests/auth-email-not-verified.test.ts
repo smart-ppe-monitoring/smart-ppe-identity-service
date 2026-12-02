@@ -393,7 +393,7 @@ describe("EMAIL_NOT_VERIFIED vs USER_INACTIVE Login Separation", () => {
       assert.strictEqual(linkedCalled, false);
     });
 
-    it("allows linking and activating unverified local user (emailVerifiedAt: null) even after 24h token expiry", async () => {
+    it("blocks linking/activating unverified local user (emailVerifiedAt: null) when verification token is missing or expired, and activates when active token exists", async () => {
       mockGoogleTokenInfo("expired-unverified@smartppe.local", "sub-unverified");
       let linkClearedPassword = false;
 
@@ -412,10 +412,27 @@ describe("EMAIL_NOT_VERIFIED vs USER_INACTIVE Login Separation", () => {
         role: { id: roleId, name: ROLES.USER },
       };
 
-      const mockRepo: Partial<AuthRepository> = {
+      const mockRepoMissingToken: Partial<AuthRepository> = {
         findBySocial: async () => null,
-        findByEmail: async () => localUser,
+        findByEmail: async () => ({ ...localUser }),
         findActiveVerificationTokenByUserId: async () => null,
+        linkAndActivateSocialUser: async () => ({ ...localUser, isActive: true }),
+      };
+
+      const svcMissing = new AuthService(mockRepoMissingToken as AuthRepository);
+      await assert.rejects(
+        () => svcMissing.googleLogin({ idToken: "valid-id-token" }),
+        (err: unknown) =>
+          err instanceof AppError &&
+          err.statusCode === 403 &&
+          err.code === ERROR_CODE.USER_INACTIVE,
+      );
+
+      const mockRepoValidToken: Partial<AuthRepository> = {
+        findBySocial: async () => null,
+        findByEmail: async () => ({ ...localUser }),
+        findActiveVerificationTokenByUserId: async () =>
+          ({ id: "active-verify-tok-1" }) as any,
         linkAndActivateSocialUser: async (_uid, _p, _sub, options) => {
           linkClearedPassword = Boolean(options?.clearPassword);
           return {
@@ -431,7 +448,7 @@ describe("EMAIL_NOT_VERIFIED vs USER_INACTIVE Login Separation", () => {
         createAuditLog: async () => ({}) as any,
       };
 
-      const svc = new AuthService(mockRepo as AuthRepository);
+      const svc = new AuthService(mockRepoValidToken as AuthRepository);
       const res = await svc.googleLogin({ idToken: "valid-id-token" });
 
       assert.strictEqual(linkClearedPassword, true);

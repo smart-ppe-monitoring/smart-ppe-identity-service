@@ -51,6 +51,7 @@ export class EventBusService {
     EVENT_NAMES.AUTH_PASSWORD_RESET_REQUESTED,
     EVENT_NAMES.AUTH_NEW_DEVICE_DETECTED,
     EVENT_NAMES.AUTH_DEACTIVATION_REQUESTED,
+    EVENT_NAMES.NOTIFICATION_DISPATCH_REQUESTED,
   ]);
   private processedEventIds = new Map<string, number>(); // ID -> expiresAt
   private dlqEvents: DlqRecord[] = []; // In-memory DLQ store

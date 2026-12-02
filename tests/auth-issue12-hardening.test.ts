@@ -628,6 +628,7 @@ describe("Issue #12: Google OAuth Bypass, mustChangePassword Deadlock, 2FA Verif
 
   describe("Live HTTP + PostgreSQL (ppe_identity_db) Integration Tests", () => {
     let server: http.Server | null = null;
+    let dbAvailable = false;
     let baseUrl = "";
     let userRoleId = "";
     let createdTempRoleId: string | null = null;
@@ -675,7 +676,13 @@ describe("Issue #12: Google OAuth Bypass, mustChangePassword Deadlock, 2FA Verif
     }
 
     before(async () => {
-      await prisma.$queryRaw`SELECT 1`;
+      try {
+        await prisma.$queryRaw`SELECT 1`;
+        dbAvailable = true;
+      } catch {
+        dbAvailable = false;
+        return;
+      }
       permissionCacheService.clear();
       clearConsumedTempTokens();
 
@@ -748,7 +755,11 @@ describe("Issue #12: Google OAuth Bypass, mustChangePassword Deadlock, 2FA Verif
       }
     });
 
-    it("HTTP GET /auth/me succeeds while GET /users is blocked (403) when mustChangePassword=true", async () => {
+    it("HTTP GET /auth/me succeeds while GET /users is blocked (403) when mustChangePassword=true", async (t) => {
+      if (!dbAvailable) {
+        t.skip("PostgreSQL unavailable");
+        return;
+      }
       const passwordHash = await bcrypt.hash("McpPass@123", 10);
       const user = await prisma.user.create({
         data: {
@@ -798,7 +809,11 @@ describe("Issue #12: Google OAuth Bypass, mustChangePassword Deadlock, 2FA Verif
       );
     });
 
-    it("HTTP POST /auth/2fa/verify works on a brand-new device (zero P2025) and rejects tempToken replay", async () => {
+    it("HTTP POST /auth/2fa/verify works on a brand-new device (zero P2025) and rejects tempToken replay", async (t) => {
+      if (!dbAvailable) {
+        t.skip("PostgreSQL unavailable");
+        return;
+      }
       const rawSecret = "JBSWY3DPEHPK3PXP";
       const user = await prisma.user.create({
         data: {
@@ -844,7 +859,11 @@ describe("Issue #12: Google OAuth Bypass, mustChangePassword Deadlock, 2FA Verif
       assert.strictEqual(replayRes.body.code, ERROR_CODE.TOKEN_INVALID);
     });
 
-    it("HTTP POST /auth/verify-email activates pending user and POST /auth/reset-password clears auth cookies", async () => {
+    it("HTTP POST /auth/verify-email activates pending user and POST /auth/reset-password clears auth cookies", async (t) => {
+      if (!dbAvailable) {
+        t.skip("PostgreSQL unavailable");
+        return;
+      }
       const pendingUser = await prisma.user.create({
         data: {
           email: `it-i12-verify-${suffix}@smartppe.local`,

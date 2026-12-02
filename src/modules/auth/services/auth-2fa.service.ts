@@ -38,6 +38,7 @@ import {
 } from "../../../common/helpers/user-agent.helper";
 import { permissionCacheService } from "../../../common/services/permission-cache.service";
 import { PERMISSIONS } from "../../../common/constants/permission.constant";
+import { getSharedRateLimitRedisClient } from "../../../middlewares/rate-limit.middleware";
 
 export type IssueAuthTokensFn = (
   user: {
@@ -53,6 +54,7 @@ export type IssueAuthTokensFn = (
 ) => Promise<LoginResponseDto>;
 
 const consumedTempTokens = new Map<string, number>();
+const TEMP_TOKEN_REDIS_PREFIX = "auth:2fa:consumed:";
 
 function pruneExpiredTempTokens(now: number = Date.now()): void {
   for (const [key, expiresAt] of consumedTempTokens.entries()) {
@@ -69,21 +71,61 @@ function buildTempTokenKey(payload: { jti?: unknown }, rawToken: string): string
   return `tok:${hashToken(rawToken)}`;
 }
 
-function isTempTokenConsumed(key: string): boolean {
+async function isTempTokenConsumed(key: string): Promise<boolean> {
   const now = Date.now();
   pruneExpiredTempTokens(now);
   const expiresAt = consumedTempTokens.get(key);
-  return expiresAt !== undefined && expiresAt > now;
+  if (expiresAt !== undefined && expiresAt > now) {
+    return true;
+  }
+
+  const redis = getSharedRateLimitRedisClient();
+  if (redis) {
+    try {
+      const exists = await redis.get(`${TEMP_TOKEN_REDIS_PREFIX}${key}`);
+      if (exists !== null) {
+        return true;
+      }
+    } catch {
+      // Fallback to in-memory store
+    }
+  }
+  return false;
 }
 
-function tryConsumeTempToken(key: string, expiresAtMs: number): boolean {
+async function tryConsumeTempToken(
+  key: string,
+  expiresAtMs: number,
+): Promise<boolean> {
   const now = Date.now();
   pruneExpiredTempTokens(now);
+  const ttlMs = Math.max(expiresAtMs - now, 1000);
+
+  const redis = getSharedRateLimitRedisClient();
+  if (redis) {
+    try {
+      const ok = await redis.set(
+        `${TEMP_TOKEN_REDIS_PREFIX}${key}`,
+        "1",
+        "PX",
+        ttlMs,
+        "NX",
+      );
+      if (ok !== "OK") {
+        return false;
+      }
+      consumedTempTokens.set(key, now + ttlMs);
+      return true;
+    } catch {
+      // Fallback to in-memory store if Redis errors
+    }
+  }
+
   const existing = consumedTempTokens.get(key);
   if (existing !== undefined && existing > now) {
     return false;
   }
-  consumedTempTokens.set(key, Math.max(expiresAtMs, now + 1000));
+  consumedTempTokens.set(key, now + ttlMs);
   return true;
 }
 
@@ -279,7 +321,7 @@ export class Auth2FAService {
     }
 
     const tokenKey = buildTempTokenKey(payload, data.tempToken);
-    if (isTempTokenConsumed(tokenKey)) {
+    if (await isTempTokenConsumed(tokenKey)) {
       throw new AppError(
         "Mã phiên xác thực 2FA đã được sử dụng hoặc không còn hiệu lực",
         401,
@@ -331,43 +373,65 @@ export class Auth2FAService {
     ) {
       const formattedCode = cleanCode.toUpperCase();
       const hashedInput = hashToken(formattedCode);
-      const backupCodes = user.twoFactorBackupCodes as string[];
-      const matchIndex = backupCodes.findIndex((storedHash) => {
-        const bufInput = Buffer.from(hashedInput, "utf8");
-        const bufStored = Buffer.from(storedHash, "utf8");
-        return (
-          bufInput.length === bufStored.length &&
-          crypto.timingSafeEqual(bufInput, bufStored)
+      if (typeof this.repository.consumeBackupCodeAtomic === "function") {
+        isCodeValid = await this.repository.consumeBackupCodeAtomic(
+          user.id,
+          hashedInput,
         );
-      });
+      } else {
+        const backupCodes = user.twoFactorBackupCodes as string[];
+        const matchIndex = backupCodes.findIndex((storedHash) => {
+          const bufInput = Buffer.from(hashedInput, "utf8");
+          const bufStored = Buffer.from(storedHash, "utf8");
+          return (
+            bufInput.length === bufStored.length &&
+            crypto.timingSafeEqual(bufInput, bufStored)
+          );
+        });
 
-      if (matchIndex !== -1) {
-        isCodeValid = true;
-        // Single-use: Hủy mã dự phòng đã dùng khỏi danh sách
-        const remainingBackupCodes = [...backupCodes];
-        remainingBackupCodes.splice(matchIndex, 1);
-        await this.repository.updateBackupCodes(user.id, remainingBackupCodes);
+        if (matchIndex !== -1) {
+          isCodeValid = true;
+          const remainingBackupCodes = [...backupCodes];
+          remainingBackupCodes.splice(matchIndex, 1);
+          await this.repository.updateBackupCodes(user.id, remainingBackupCodes);
+        }
       }
     }
 
     if (!isCodeValid) {
       const MAX_FAILED_ATTEMPTS = 5;
       const LOCKOUT_DURATION_MS = 15 * 60 * 1000;
-      const isLockoutExpired = user.lockedUntil && user.lockedUntil <= new Date();
-      const currentAttempts = isLockoutExpired
-        ? 0
-        : user.failedLoginAttempts || 0;
-      const nextAttempts = currentAttempts + 1;
+      let nextAttempts: number;
+      let lockedUntil: Date | null = null;
 
-      if (nextAttempts >= MAX_FAILED_ATTEMPTS) {
-        const lockedUntil = new Date(Date.now() + LOCKOUT_DURATION_MS);
+      if (typeof this.repository.recordFailedLoginAttempt === "function") {
+        const attemptResult = await this.repository.recordFailedLoginAttempt(
+          user.id,
+          MAX_FAILED_ATTEMPTS,
+          LOCKOUT_DURATION_MS,
+        );
+        nextAttempts = attemptResult.failedLoginAttempts;
+        lockedUntil = attemptResult.lockedUntil;
+      } else {
+        const isLockoutExpired =
+          user.lockedUntil && user.lockedUntil <= new Date();
+        const currentAttempts = isLockoutExpired
+          ? 0
+          : user.failedLoginAttempts || 0;
+        nextAttempts = currentAttempts + 1;
+        lockedUntil =
+          nextAttempts >= MAX_FAILED_ATTEMPTS
+            ? new Date(Date.now() + LOCKOUT_DURATION_MS)
+            : null;
         if (typeof this.repository.updateLockout === "function") {
           await this.repository.updateLockout(user.id, {
             failedLoginAttempts: nextAttempts,
             lockedUntil,
           });
         }
+      }
 
+      if (nextAttempts >= MAX_FAILED_ATTEMPTS) {
         if (typeof this.repository.createAuditLog === "function") {
           await this.repository
             .createAuditLog({
@@ -388,12 +452,6 @@ export class Auth2FAService {
           ERROR_CODE.ACCOUNT_LOCKED,
         );
       } else {
-        if (typeof this.repository.updateLockout === "function") {
-          await this.repository.updateLockout(user.id, {
-            failedLoginAttempts: nextAttempts,
-            lockedUntil: null,
-          });
-        }
         const remaining = MAX_FAILED_ATTEMPTS - nextAttempts;
         throw new AppError(
           `Mã xác thực 2FA hoặc mã dự phòng không chính xác. Bạn còn ${remaining} lần thử trước khi tài khoản bị khóa.`,
@@ -408,7 +466,7 @@ export class Auth2FAService {
       typeof payload.exp === "number"
         ? payload.exp * 1000
         : Date.now() + 5 * 60 * 1000;
-    if (!tryConsumeTempToken(tokenKey, tempTokenExpiresAtMs)) {
+    if (!(await tryConsumeTempToken(tokenKey, tempTokenExpiresAtMs))) {
       throw new AppError(
         "Mã phiên xác thực 2FA đã được sử dụng hoặc không còn hiệu lực",
         401,
@@ -590,22 +648,28 @@ export class Auth2FAService {
     ) {
       const formattedCode = cleanCode.toUpperCase();
       const hashedInput = hashToken(formattedCode);
-      const backupCodes = user.twoFactorBackupCodes as string[];
-      const matchIndex = backupCodes.findIndex((storedHash) => {
-        const bufInput = Buffer.from(hashedInput, "utf8");
-        const bufStored = Buffer.from(storedHash, "utf8");
-        return (
-          bufInput.length === bufStored.length &&
-          crypto.timingSafeEqual(bufInput, bufStored)
+      if (typeof this.repository.consumeBackupCodeAtomic === "function") {
+        isCodeValid = await this.repository.consumeBackupCodeAtomic(
+          user.id,
+          hashedInput,
         );
-      });
+      } else {
+        const backupCodes = user.twoFactorBackupCodes as string[];
+        const matchIndex = backupCodes.findIndex((storedHash) => {
+          const bufInput = Buffer.from(hashedInput, "utf8");
+          const bufStored = Buffer.from(storedHash, "utf8");
+          return (
+            bufInput.length === bufStored.length &&
+            crypto.timingSafeEqual(bufInput, bufStored)
+          );
+        });
 
-      if (matchIndex !== -1) {
-        isCodeValid = true;
-        // Single-use: Tiêu thụ mã dự phòng đã dùng khỏi danh sách
-        const remainingBackupCodes = [...backupCodes];
-        remainingBackupCodes.splice(matchIndex, 1);
-        await this.repository.updateBackupCodes(user.id, remainingBackupCodes);
+        if (matchIndex !== -1) {
+          isCodeValid = true;
+          const remainingBackupCodes = [...backupCodes];
+          remainingBackupCodes.splice(matchIndex, 1);
+          await this.repository.updateBackupCodes(user.id, remainingBackupCodes);
+        }
       }
     }
 

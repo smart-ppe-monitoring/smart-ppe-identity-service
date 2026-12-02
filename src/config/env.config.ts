@@ -111,6 +111,8 @@ export const envSchema = z
 
     // ── MinIO / PPE Evidence Object Storage (BE-07) ──────────────────────────
     PPE_MINIO_ENDPOINT: z.string().default("http://localhost:9000"),
+    PPE_MINIO_PUBLIC_ENDPOINT: z.string().default(""),
+    S3_PUBLIC_ENDPOINT: z.string().default(""),
     PPE_MINIO_ROOT_USER: z.string().default("minio_admin"),
     PPE_MINIO_ROOT_PASSWORD: z.string().default("minio_admin_secret"),
     PPE_MINIO_BUCKET_EVIDENCES: z.string().default("ppe-evidences"),
@@ -515,6 +517,8 @@ export const envConfig = {
   },
   minio: {
     endpoint: _env.PPE_MINIO_ENDPOINT,
+    publicEndpoint:
+      _env.S3_PUBLIC_ENDPOINT || _env.PPE_MINIO_PUBLIC_ENDPOINT || "",
     accessKeyId: _env.PPE_MINIO_ROOT_USER,
     secretAccessKey: _env.PPE_MINIO_ROOT_PASSWORD,
     bucketEvidences: _env.PPE_MINIO_BUCKET_EVIDENCES,

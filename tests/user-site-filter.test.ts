@@ -368,11 +368,12 @@ describe("Issue #3: GET /api/v1/users siteId & excludeSiteId Filtering", () => {
       const service = new UserService(mockRepo, {} as any, {} as any);
       const res = await service.findAll(
         { siteId: siteIdA, excludeSiteId: siteIdB, page: 1, limit: 20 },
-        { roleId: roleIdUser, role: ROLES.USER },
+        { roleId: roleIdUser, role: ROLES.USER, siteIds: [siteIdA] },
       );
 
       assert.strictEqual(receivedQuery.siteId, siteIdA);
       assert.strictEqual(receivedQuery.excludeSiteId, siteIdB);
+      assert.deepStrictEqual(receivedQuery.allowedSiteIds, [siteIdA]);
       assert.deepStrictEqual(res.data[0].siteIds, [siteIdA]);
       assert.strictEqual(res.data[0].failedLoginAttempts, undefined);
       assert.strictEqual(res.data[0].lockedUntil, undefined);
@@ -409,12 +410,13 @@ describe("Issue #3: GET /api/v1/users siteId & excludeSiteId Filtering", () => {
           page: 1,
           limit: 10,
         },
-        { roleId: roleIdUser, role: ROLES.USER },
+        { roleId: roleIdUser, role: ROLES.USER, siteIds: [siteIdA] },
       );
 
       assert.strictEqual(receivedQuery.search, "officer");
       assert.strictEqual(receivedQuery.siteId, siteIdA);
       assert.strictEqual(receivedQuery.excludeSiteId, siteIdB);
+      assert.deepStrictEqual(receivedQuery.allowedSiteIds, [siteIdA]);
       assert.deepStrictEqual(res.data[0].siteIds, [siteIdA]);
       assert.strictEqual(res.data[0].failedLoginAttempts, undefined);
       assert.strictEqual(res.data[0].lockedUntil, undefined);

@@ -9,25 +9,122 @@ import {
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { r2Config } from "../../config/r2.config";
+import { envConfig } from "../../config/env.config";
+
+export interface R2ServiceOptions {
+  accountId?: string;
+  endpoint?: string;
+  publicEndpoint?: string;
+  publicBaseUrl?: string;
+  bucketName?: string;
+  forcePathStyle?: boolean;
+  accessKeyId?: string;
+  secretAccessKey?: string;
+}
 
 export class R2Service {
   private readonly client: S3Client;
+  private readonly presignClient: S3Client;
   private readonly bucketName: string;
+  private readonly internalEndpoint: string;
+  private readonly publicEndpoint: string;
+  private readonly publicBaseUrlOverride: string;
 
-  constructor() {
-    this.bucketName = r2Config.bucketName;
-    this.client = new S3Client({
-      region: "auto",
-      endpoint: `https://${r2Config.accountId}.r2.cloudflarestorage.com`,
+  constructor(options: R2ServiceOptions = {}) {
+    const accountId = options.accountId ?? r2Config.accountId;
+    const isR2Configured = Boolean(
+      options.endpoint === undefined &&
+        accountId &&
+        accountId.trim().length > 0 &&
+        !accountId.includes("change_in_production"),
+    );
+
+    const resolvedEndpoint = (
+      options.endpoint ??
+      (isR2Configured
+        ? `https://${accountId.trim()}.r2.cloudflarestorage.com`
+        : envConfig.minio.endpoint || "http://localhost:9000")
+    )
+      .trim()
+      .replace(/\/+$/, "");
+
+    const resolvedPublicEndpoint = (
+      options.publicEndpoint ??
+      (isR2Configured
+        ? resolvedEndpoint
+        : envConfig.minio.publicEndpoint || resolvedEndpoint)
+    )
+      .trim()
+      .replace(/\/+$/, "");
+
+    const forcePathStyle =
+      options.forcePathStyle ??
+      (isR2Configured ? false : envConfig.minio.forcePathStyle);
+
+    const accessKeyId =
+      options.accessKeyId ??
+      (r2Config.accessKeyId || envConfig.minio.accessKeyId);
+    const secretAccessKey =
+      options.secretAccessKey ??
+      (r2Config.secretAccessKey || envConfig.minio.secretAccessKey);
+
+    this.bucketName =
+      options.bucketName ||
+      r2Config.bucketName ||
+      envConfig.minio.bucketEvidences;
+    this.internalEndpoint = resolvedEndpoint;
+    this.publicEndpoint = resolvedPublicEndpoint;
+    this.publicBaseUrlOverride = (
+      options.publicBaseUrl ??
+      r2Config.publicBaseUrl ??
+      ""
+    )
+      .trim()
+      .replace(/\/+$/, "");
+
+    const commonConfig = {
+      region: isR2Configured ? "auto" : "us-east-1",
+      forcePathStyle,
       credentials: {
-        accessKeyId: r2Config.accessKeyId,
-        secretAccessKey: r2Config.secretAccessKey,
+        accessKeyId,
+        secretAccessKey,
       },
+    };
+
+    this.client = new S3Client({
+      ...commonConfig,
+      endpoint: this.internalEndpoint,
     });
+
+    this.presignClient =
+      this.publicEndpoint && this.publicEndpoint !== this.internalEndpoint
+        ? new S3Client({
+            ...commonConfig,
+            endpoint: this.publicEndpoint,
+          })
+        : this.client;
+  }
+
+  getEndpoint(): string {
+    return this.internalEndpoint;
+  }
+
+  getPublicEndpoint(): string {
+    return this.publicEndpoint;
+  }
+
+  getPublicBaseUrl(): string {
+    if (this.publicBaseUrlOverride.length > 0) {
+      return this.publicBaseUrlOverride;
+    }
+    if (!this.publicEndpoint || !this.bucketName) {
+      return "";
+    }
+    return `${this.publicEndpoint}/${this.bucketName}`;
   }
 
   /**
-   * Tạo presigned PUT URL để client upload trực tiếp lên R2.
+   * Tạo presigned PUT URL để client upload trực tiếp lên R2/MinIO.
    * @param key     Đường dẫn file trong bucket (VD: avatars/userId/1234.webp)
    * @param contentType  MIME type của file (VD: image/webp)
    * @returns URL có thể dùng để PUT file trong thời gian `presignedUrlExpiresIn` giây
@@ -43,13 +140,13 @@ export class R2Service {
       ContentType: contentType,
     });
 
-    return getSignedUrl(this.client, command, {
+    return getSignedUrl(this.presignClient, command, {
       expiresIn: expiresInSeconds,
     });
   }
 
   /**
-   * Tạo presigned GET URL để client tải file private an toàn từ R2.
+   * Tạo presigned GET URL để client tải file private an toàn từ R2/MinIO.
    * @param key Đường dẫn file trong bucket
    * @param expiresInSeconds Thời gian hết hạn của URL (mặc định 3600 giây = 1 giờ)
    * @param originalFilename Tên file gốc (nếu truyền, sẽ thiết lập header Content-Disposition)
@@ -74,18 +171,19 @@ export class R2Service {
       ResponseContentDisposition: responseContentDisposition,
     });
 
-    return getSignedUrl(this.client, command, {
+    return getSignedUrl(this.presignClient, command, {
       expiresIn: expiresInSeconds,
     });
   }
 
   /**
-   * Lấy URL public truy cập file trên R2.
+   * Lấy URL public truy cập file trên R2/MinIO.
    * @param key Đường dẫn file trong bucket
    */
   getPublicUrl(key: string): string {
-    const base = r2Config.publicBaseUrl.replace(/\/$/, "");
-    return `${base}/${key}`;
+    const base = this.getPublicBaseUrl().replace(/\/+$/, "");
+    const cleanKey = key.replace(/^\/+/, "");
+    return base ? `${base}/${cleanKey}` : `/${cleanKey}`;
   }
 
   /**

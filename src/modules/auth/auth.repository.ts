@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { Prisma } from "@prisma/client";
 import {
   prisma,
@@ -488,11 +489,18 @@ export class AuthRepository {
       }
 
       if (existing.expiresAt < new Date()) {
-        await tx.refreshToken.delete({ where: { id: existing.id } });
+        await tx.refreshToken.deleteMany({ where: { id: existing.id } });
         return { rotated: false, reason: "EXPIRED" };
       }
 
-      await tx.refreshToken.delete({ where: { id: existing.id } });
+      const deleted = await tx.refreshToken.deleteMany({
+        where: { id: existing.id },
+      });
+      if (deleted.count === 0) {
+        await tx.refreshToken.deleteMany({ where: { userId } });
+        return { rotated: false, reason: "REUSED" };
+      }
+
       await tx.refreshToken.create({
         data: {
           userId,
@@ -504,6 +512,92 @@ export class AuthRepository {
       });
 
       return { rotated: true };
+    }, DEFAULT_TRANSACTION_OPTIONS);
+  }
+
+  /**
+   * Atomically increment failedLoginAttempts in DB and set lockedUntil when threshold is reached.
+   */
+  async recordFailedLoginAttempt(
+    userId: string,
+    maxAttempts = 5,
+    lockoutDurationMs = 15 * 60 * 1000,
+  ): Promise<{ failedLoginAttempts: number; lockedUntil: Date | null }> {
+    const lockUntilCandidate = new Date(Date.now() + lockoutDurationMs);
+    const rows = await prisma.$queryRaw<
+      Array<{ failed_login_attempts: number; locked_until: Date | null }>
+    >`
+      UPDATE "users"
+      SET
+        "failed_login_attempts" = CASE
+          WHEN "locked_until" IS NOT NULL AND "locked_until" <= NOW() THEN 1
+          ELSE COALESCE("failed_login_attempts", 0) + 1
+        END,
+        "locked_until" = CASE
+          WHEN (
+            CASE
+              WHEN "locked_until" IS NOT NULL AND "locked_until" <= NOW() THEN 1
+              ELSE COALESCE("failed_login_attempts", 0) + 1
+            END
+          ) >= ${maxAttempts}::int
+          THEN ${lockUntilCandidate}::timestamptz
+          ELSE NULL
+        END,
+        "updated_at" = NOW()
+      WHERE "id" = ${userId}::uuid AND "deleted_at" IS NULL
+      RETURNING "failed_login_attempts", "locked_until"
+    `;
+    const row = rows[0];
+    if (!row) {
+      return { failedLoginAttempts: 0, lockedUntil: null };
+    }
+    return {
+      failedLoginAttempts: Number(row.failed_login_attempts),
+      lockedUntil: row.locked_until,
+    };
+  }
+
+  /**
+   * Atomically verify and consume a single-use 2FA backup code under a row lock (SELECT ... FOR UPDATE).
+   */
+  async consumeBackupCodeAtomic(
+    userId: string,
+    hashedInput: string,
+  ): Promise<boolean> {
+    return prisma.$transaction(async (tx) => {
+      const rows = await tx.$queryRaw<
+        Array<{ two_factor_backup_codes: unknown }>
+      >`
+        SELECT "two_factor_backup_codes"
+        FROM "users"
+        WHERE "id" = ${userId}::uuid AND "deleted_at" IS NULL
+        FOR UPDATE
+      `;
+      const rawCodes = rows[0]?.two_factor_backup_codes;
+      if (!Array.isArray(rawCodes)) {
+        return false;
+      }
+      const backupCodes = rawCodes.map((c) => String(c));
+      const bufInput = Buffer.from(hashedInput, "utf8");
+      const matchIndex = backupCodes.findIndex((storedHash) => {
+        const bufStored = Buffer.from(storedHash, "utf8");
+        return (
+          bufInput.length === bufStored.length &&
+          crypto.timingSafeEqual(bufInput, bufStored)
+        );
+      });
+      if (matchIndex === -1) {
+        return false;
+      }
+      const remainingBackupCodes = [...backupCodes];
+      remainingBackupCodes.splice(matchIndex, 1);
+      await tx.user.update({
+        where: { id: userId },
+        data: {
+          twoFactorBackupCodes: remainingBackupCodes,
+        },
+      });
+      return true;
     }, DEFAULT_TRANSACTION_OPTIONS);
   }
 

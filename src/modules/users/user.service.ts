@@ -9,6 +9,10 @@ import {
 } from "../../common/constants/audit-log.constant";
 import { ROLES } from "../../common/constants/role.constant";
 import { PERMISSIONS } from "../../common/constants/permission.constant";
+import {
+  calculatePaginationSkip,
+  formatPaginationMeta,
+} from "../../common/helpers/pagination.helper";
 import { parseUserAgent } from "../../common/helpers/user-agent.helper";
 import { permissionCacheService } from "../../common/services/permission-cache.service";
 import {
@@ -88,33 +92,83 @@ export class UserService {
     return this.repository.getSummary();
   }
 
+  private resolveAllowedSiteIds(currentUser?: {
+    siteId?: string | null;
+    siteIds?: string[];
+  }): string[] {
+    if (!currentUser) return [];
+    if (Array.isArray(currentUser.siteIds)) {
+      return currentUser.siteIds.filter(Boolean);
+    }
+    if (typeof currentUser.siteId === "string" && currentUser.siteId.trim()) {
+      return [currentUser.siteId.trim()];
+    }
+    return [];
+  }
+
   async findAll(
     query: UserQueryDto,
     currentUser?: {
+      id?: string;
       roleId?: string | null;
       role?: { name: string } | string | null;
+      siteId?: string | null;
+      siteIds?: string[];
     },
   ) {
-    let result: { data: any[]; meta: any };
-    if (
-      query.search?.trim() &&
-      typeof this.repository.searchFts === "function"
-    ) {
-      result = await this.repository.searchFts(query);
-    } else {
-      result = await this.repository.findAll(query);
-    }
-
-    // SEC-23: Lọc bỏ metadata nhạy cảm (failedLoginAttempts, lockedUntil, mustChangePassword)
-    // đối với người dùng không phải Quản trị viên (non-admin) để ngăn chặn User Enumeration và tấn công Brute-force
     const isAdmin = currentUser
       ? await this.isAdministrativeUser(currentUser)
       : false;
 
+    let scopedQuery: UserQueryDto & { allowedSiteIds?: string[] } = query;
+    let allowedSiteIds: string[] = [];
+
+    if (currentUser && !isAdmin) {
+      allowedSiteIds = this.resolveAllowedSiteIds(currentUser);
+      if (query?.siteId && !allowedSiteIds.includes(query.siteId)) {
+        throw new AppError(
+          "Bạn không có quyền truy cập người dùng thuộc công trường này",
+          403,
+          ERROR_CODE.FORBIDDEN,
+        );
+      }
+      if (allowedSiteIds.length === 0) {
+        const { page: safePage, limit: safeLimit } = calculatePaginationSkip(
+          query?.page,
+          query?.limit,
+        );
+        return {
+          data: [],
+          meta: formatPaginationMeta(safePage, safeLimit, 0),
+        };
+      }
+      scopedQuery = { ...query, allowedSiteIds };
+    }
+
+    let result: { data: any[]; meta: any };
+    if (
+      scopedQuery.search?.trim() &&
+      typeof this.repository.searchFts === "function"
+    ) {
+      result = await this.repository.searchFts(scopedQuery);
+    } else {
+      result = await this.repository.findAll(scopedQuery);
+    }
+
+    // SEC-23 & BOLA: Lọc bỏ metadata nhạy cảm & đảm bảo chỉ trả về user cùng công trường cho non-admin
     if (!isAdmin && Array.isArray(result.data)) {
+      const scopedData =
+        currentUser && allowedSiteIds.length > 0
+          ? result.data.filter(
+              (u: any) =>
+                Array.isArray(u.siteIds) &&
+                u.siteIds.some((s: string) => allowedSiteIds.includes(s)),
+            )
+          : result.data;
+
       result = {
         ...result,
-        data: result.data.map((u: any) => {
+        data: scopedData.map((u: any) => {
           const {
             failedLoginAttempts,
             lockedUntil,
@@ -132,8 +186,11 @@ export class UserService {
   async findById(
     id: string,
     currentUser?: {
+      id?: string;
       roleId?: string | null;
       role?: { name: string } | string | null;
+      siteId?: string | null;
+      siteIds?: string[];
     },
   ) {
     const user = await this.repository.findById(id);
@@ -142,10 +199,26 @@ export class UserService {
       throw new AppError("User not found", 404, ERROR_CODE.NOT_FOUND);
     }
 
-    // SEC-23: Lọc bỏ metadata nhạy cảm nếu người gọi không phải Quản trị viên
+    // SEC-23 & BOLA: Lọc bỏ metadata nhạy cảm & kiểm tra phạm vi siteIds nếu người gọi không phải Admin
     if (currentUser) {
       const isAdmin = await this.isAdministrativeUser(currentUser);
       if (!isAdmin) {
+        if (currentUser.id !== id) {
+          const allowedSiteIds = this.resolveAllowedSiteIds(currentUser);
+          const targetSiteIds = Array.isArray((user as any).siteIds)
+            ? (user as any).siteIds
+            : [];
+          const hasSharedSite =
+            allowedSiteIds.length > 0 &&
+            targetSiteIds.some((s: string) => allowedSiteIds.includes(s));
+          if (!hasSharedSite) {
+            throw new AppError(
+              "Bạn không có quyền xem thông tin người dùng ngoài công trường được phân công",
+              403,
+              ERROR_CODE.FORBIDDEN,
+            );
+          }
+        }
         const {
           failedLoginAttempts,
           lockedUntil,

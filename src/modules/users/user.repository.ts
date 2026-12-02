@@ -160,6 +160,9 @@ export class UserRepository {
     if (excludeSiteId) {
       conditions.push({ NOT: { siteIds: { has: excludeSiteId } } });
     }
+    if (Array.isArray((query as any).allowedSiteIds)) {
+      conditions.push({ siteIds: { hasSome: (query as any).allowedSiteIds } });
+    }
     if (search) {
       conditions.push({
         OR: [
@@ -273,6 +276,19 @@ export class UserRepository {
     if (query.excludeSiteId) {
       whereConditions.push(
         Prisma.sql`NOT (coalesce(u.site_ids, ARRAY[]::text[]) @> ARRAY[${query.excludeSiteId}]::text[])`,
+      );
+    }
+
+    if (Array.isArray((query as any).allowedSiteIds)) {
+      const allowed: string[] = (query as any).allowedSiteIds;
+      if (allowed.length === 0) {
+        return {
+          data: [],
+          meta: formatPaginationMeta(safePage, safeLimit, 0),
+        };
+      }
+      whereConditions.push(
+        Prisma.sql`coalesce(u.site_ids, ARRAY[]::text[]) && ARRAY[${Prisma.join(allowed)}]::text[]`,
       );
     }
 

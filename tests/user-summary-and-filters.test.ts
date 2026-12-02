@@ -444,6 +444,7 @@ describe("Issue #4: GET /api/v1/users/summary & twoFactorEnabled / isLocked Filt
       const sampleUser = {
         id: userId1,
         email: "officer@ppe.vn",
+        siteIds: [siteIdA],
         twoFactorEnabled: true,
         failedLoginAttempts: 5,
         lockedUntil: new Date(Date.now() + 60_000),
@@ -470,7 +471,7 @@ describe("Issue #4: GET /api/v1/users/summary & twoFactorEnabled / isLocked Filt
 
       const listRes = await service.findAll(
         { twoFactorEnabled: true, isLocked: true, page: 1, limit: 20 },
-        { roleId: roleIdUser, role: ROLES.USER },
+        { roleId: roleIdUser, role: ROLES.USER, siteIds: [siteIdA] },
       );
       assert.strictEqual(findAllQuery.twoFactorEnabled, true);
       assert.strictEqual(findAllQuery.isLocked, true);
@@ -486,7 +487,7 @@ describe("Issue #4: GET /api/v1/users/summary & twoFactorEnabled / isLocked Filt
           page: 1,
           limit: 20,
         },
-        { roleId: roleIdUser, role: ROLES.USER },
+        { roleId: roleIdUser, role: ROLES.USER, siteIds: [siteIdA] },
       );
       assert.strictEqual(searchFtsQuery.twoFactorEnabled, false);
       assert.strictEqual(searchFtsQuery.isLocked, false);

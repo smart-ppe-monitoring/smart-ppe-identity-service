@@ -83,6 +83,8 @@ import { VERIFICATION_TOKEN_TYPE } from "../../common/constants/verification-tok
 
 const GENERIC_INVALID_CREDENTIALS_MESSAGE =
   "Email hoặc mật khẩu không chính xác";
+const DUMMY_PASSWORD_HASH =
+  "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy";
 
 export interface RefreshTokenPayload extends jwt.JwtPayload {
   id: string;
@@ -157,19 +159,34 @@ export class AuthService {
   ): Promise<never> {
     const MAX_FAILED_ATTEMPTS = 5;
     const LOCKOUT_DURATION_MS = 15 * 60 * 1000;
-    const isLockoutExpired = user.lockedUntil && user.lockedUntil <= new Date();
-    const currentAttempts = isLockoutExpired
-      ? 0
-      : user.failedLoginAttempts || 0;
-    const nextAttempts = currentAttempts + 1;
+    let nextAttempts: number;
+    let lockedUntil: Date | null = null;
 
-    if (nextAttempts >= MAX_FAILED_ATTEMPTS) {
-      const lockedUntil = new Date(Date.now() + LOCKOUT_DURATION_MS);
+    if (typeof this.repository.recordFailedLoginAttempt === "function") {
+      const attemptResult = await this.repository.recordFailedLoginAttempt(
+        user.id,
+        MAX_FAILED_ATTEMPTS,
+        LOCKOUT_DURATION_MS,
+      );
+      nextAttempts = attemptResult.failedLoginAttempts;
+      lockedUntil = attemptResult.lockedUntil;
+    } else {
+      const isLockoutExpired = user.lockedUntil && user.lockedUntil <= new Date();
+      const currentAttempts = isLockoutExpired
+        ? 0
+        : user.failedLoginAttempts || 0;
+      nextAttempts = currentAttempts + 1;
+      lockedUntil =
+        nextAttempts >= MAX_FAILED_ATTEMPTS
+          ? new Date(Date.now() + LOCKOUT_DURATION_MS)
+          : null;
       await this.repository.updateLockout(user.id, {
         failedLoginAttempts: nextAttempts,
         lockedUntil,
       });
+    }
 
+    if (nextAttempts >= MAX_FAILED_ATTEMPTS) {
       await this.repository.createAuditLog({
         actorId: user.id,
         action: AUDIT_ACTION.ACCOUNT_LOCKED,
@@ -186,10 +203,6 @@ export class AuthService {
         ERROR_CODE.ACCOUNT_LOCKED,
       );
     } else {
-      await this.repository.updateLockout(user.id, {
-        failedLoginAttempts: nextAttempts,
-        lockedUntil: null,
-      });
       throw new AppError(
         GENERIC_INVALID_CREDENTIALS_MESSAGE,
         401,
@@ -216,6 +229,7 @@ export class AuthService {
     const user = await this.repository.findByEmail(email);
 
     if (!user) {
+      await bcrypt.compare(password, DUMMY_PASSWORD_HASH).catch(() => false);
       throw new AppError(
         GENERIC_INVALID_CREDENTIALS_MESSAGE,
         401,
@@ -227,6 +241,7 @@ export class AuthService {
     this.assertAccountNotLocked(user.lockedUntil);
 
     if (!user.password) {
+      await bcrypt.compare(password, DUMMY_PASSWORD_HASH).catch(() => false);
       throw new AppError(
         GENERIC_INVALID_CREDENTIALS_MESSAGE,
         401,
@@ -331,7 +346,7 @@ export class AuthService {
     const accessToken = jwtKeyService.signAccessToken(payload);
 
     const refreshToken = jwt.sign(
-      { ...payload, jti: crypto.randomUUID() },
+      { ...payload, purpose: JWT_PURPOSE.REFRESH, jti: crypto.randomUUID() },
       jwtConfig.refreshSecret,
       { expiresIn: jwtConfig.refreshExpiresIn as jwt.SignOptions["expiresIn"] },
     );
@@ -506,8 +521,8 @@ export class AuthService {
             );
           }
 
-          // Nếu emailVerifiedAt === undefined (mock test cũ chưa truyền field), giữ nguyên kiểm tra token chờ xác thực.
-          if (existingUser.emailVerifiedAt === undefined) {
+          // Nếu tài khoản chưa xác minh email (!existingUser.emailVerifiedAt), bắt buộc còn token xác thực hợp lệ.
+          if (!existingUser.emailVerifiedAt) {
             const pendingVerificationToken =
               typeof this.repository.findActiveVerificationTokenByUserId ===
               "function"
@@ -927,7 +942,7 @@ export class AuthService {
     const newAccessToken = jwtKeyService.signAccessToken(newPayload);
 
     const newRefreshToken = jwt.sign(
-      { ...newPayload, jti: crypto.randomUUID() },
+      { ...newPayload, purpose: JWT_PURPOSE.REFRESH, jti: crypto.randomUUID() },
       jwtConfig.refreshSecret,
       { expiresIn: jwtConfig.refreshExpiresIn as jwt.SignOptions["expiresIn"] },
     );
@@ -1162,13 +1177,22 @@ export class AuthService {
       }
     }
 
-    // SEC-09 Fix: Nếu người dùng cập nhật avatarUrl trỏ tới R2 bucket của hệ thống,
+    // SEC-09 Fix: Nếu người dùng cập nhật avatarUrl trỏ tới R2/MinIO bucket của hệ thống,
     // bắt buộc URL phải trỏ tới thư mục của chính user (avatars/${userId}/).
     // Tuyệt đối không cho phép gán avatarUrl trỏ tới tệp của người dùng khác.
     if (updatePayload.avatarUrl) {
-      const base = r2Config.publicBaseUrl.replace(/\/$/, "");
-      if (updatePayload.avatarUrl.startsWith(base)) {
-        const key = updatePayload.avatarUrl.slice(base.length + 1);
+      const candidateBases = [
+        (r2Config.publicBaseUrl || "").trim().replace(/\/+$/, ""),
+        typeof (this.r2Service as any)?.getPublicBaseUrl === "function"
+          ? (this.r2Service as any).getPublicBaseUrl().trim().replace(/\/+$/, "")
+          : "",
+      ].filter((b) => b.length > 0);
+
+      const matchedBase = candidateBases.find((base) =>
+        updatePayload.avatarUrl!.startsWith(`${base}/`),
+      );
+      if (matchedBase) {
+        const key = updatePayload.avatarUrl.slice(matchedBase.length + 1);
         const expectedPrefix = `avatars/${userId}/`;
         if (!key.startsWith(expectedPrefix)) {
           throw new AppError(
@@ -1585,9 +1609,17 @@ export class AuthService {
     // Lấy key cũ từ avatar_url hiện tại trước khi ghi đè
     let oldKey: string | null = null;
     if (user.avatarUrl) {
-      const base = r2Config.publicBaseUrl.replace(/\/$/, "");
-      if (user.avatarUrl.startsWith(base)) {
-        oldKey = user.avatarUrl.slice(base.length + 1); // loại bỏ "base/"
+      const candidateBases = [
+        (r2Config.publicBaseUrl || "").trim().replace(/\/+$/, ""),
+        typeof (this.r2Service as any)?.getPublicBaseUrl === "function"
+          ? (this.r2Service as any).getPublicBaseUrl().trim().replace(/\/+$/, "")
+          : "",
+      ].filter((b) => b.length > 0);
+      const matchedBase = candidateBases.find((base) =>
+        user.avatarUrl!.startsWith(`${base}/`),
+      );
+      if (matchedBase) {
+        oldKey = user.avatarUrl.slice(matchedBase.length + 1); // loại bỏ "base/"
       }
     }
 

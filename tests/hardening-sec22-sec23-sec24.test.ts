@@ -149,6 +149,7 @@ describe("SEC-22, SEC-23 & SEC-24 Hardening & Security Remediation Test Suite", 
         phoneNumber: "0901111222",
         roleId: "role-user-1",
         role: { id: "role-user-1", name: ROLES.USER },
+        siteIds: ["site-1"],
         isActive: true,
         twoFactorEnabled: false,
         mustChangePassword: true,
@@ -165,6 +166,7 @@ describe("SEC-22, SEC-23 & SEC-24 Hardening & Security Remediation Test Suite", 
         phoneNumber: "0902222333",
         roleId: "role-user-1",
         role: { id: "role-user-1", name: ROLES.USER },
+        siteIds: ["site-1"],
         isActive: true,
         twoFactorEnabled: true,
         mustChangePassword: false,
@@ -195,6 +197,7 @@ describe("SEC-22, SEC-23 & SEC-24 Hardening & Security Remediation Test Suite", 
       const nonAdminUser = {
         roleId: "role-user-1",
         role: ROLES.USER,
+        siteIds: ["site-1"],
       };
 
       const result = await userService.findAll({ search: "alice" }, nonAdminUser);
@@ -236,7 +239,7 @@ describe("SEC-22, SEC-23 & SEC-24 Hardening & Security Remediation Test Suite", 
     });
 
     it("UserService.findById should redact sensitive metadata for non-admin and preserve for ADMIN", async () => {
-      const nonAdminUser = { role: ROLES.USER };
+      const nonAdminUser = { role: ROLES.USER, siteIds: ["site-1"] };
       const adminUser = { role: ROLES.ADMIN };
 
       const nonAdminResult = await userService.findById(sampleUsers[0].id, nonAdminUser);

@@ -16,6 +16,8 @@ import { FEATURE_FLAGS } from "../constants/system-config.constant";
 import { systemConfigService } from "../../modules/system-config/system-config.service";
 import { AppError } from "../errors/app-error";
 import { ERROR_CODE } from "../errors/error-code";
+import { eventBus } from "./event-bus.service";
+import { EVENT_NAMES } from "../constants/event.constant";
 
 export interface WebNotificationPayload {
   type: string;
@@ -164,13 +166,20 @@ class NotificationDispatcher {
     userId: string,
     payload: WebNotificationPayload,
   ): Promise<void> {
-    await notificationRepository.createSingleNotification({
-      userId,
-      channel: NOTIFICATION_CHANNEL.IN_APP,
-      severity: payload.priority || NOTIFICATION_SEVERITY.NORMAL,
-      title: payload.title,
-      content: payload.content,
-    });
+    await eventBus.publish(
+      EVENT_NAMES.NOTIFICATION_DISPATCH_REQUESTED,
+      {
+        userId,
+        channel: NOTIFICATION_CHANNEL.IN_APP,
+        type: payload.type,
+        severity: payload.priority || NOTIFICATION_SEVERITY.NORMAL,
+        title: payload.title,
+        content: payload.content,
+        actionUrl: payload.actionUrl,
+        metadata: payload.metadata,
+      },
+      { aggregateId: userId },
+    );
   }
 
   private async dispatchEmail(
@@ -183,13 +192,20 @@ class NotificationDispatcher {
       DEFAULT_EMAIL_SUBJECTS[payload.templateKey] ||
       "Thông báo từ hệ thống";
 
-    await notificationRepository.createSingleNotification({
-      userId,
-      channel: NOTIFICATION_CHANNEL.EMAIL,
-      severity: NOTIFICATION_SEVERITY.NORMAL,
-      title: subject,
-      content: JSON.stringify(payload.templateData),
-    });
+    await eventBus.publish(
+      EVENT_NAMES.NOTIFICATION_DISPATCH_REQUESTED,
+      {
+        userId,
+        channel: NOTIFICATION_CHANNEL.EMAIL,
+        severity: NOTIFICATION_SEVERITY.NORMAL,
+        title: subject,
+        toEmail: payload.toEmail,
+        templateKey: String(payload.templateKey),
+        templateData: payload.templateData,
+        subject,
+      },
+      { aggregateId: userId },
+    );
   }
 
   /**

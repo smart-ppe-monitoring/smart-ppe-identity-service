@@ -742,15 +742,19 @@ export class CronService {
       options.period === "WEEKLY"
         ? CRON_JOB_NAMES.WEEKLY_SUMMARY_DIGEST
         : CRON_JOB_NAMES.DAILY_SUMMARY_DIGEST;
+    const digestStatus =
+      admins.length > 0 && sentCount === 0 && failedCount > 0
+        ? CRON_JOB_STATUS.FAILED
+        : CRON_JOB_STATUS.SUCCESS;
 
     if (!options.skipAuditLog) {
-      this.recordExecution(digestJobName, CRON_JOB_STATUS.SUCCESS);
+      this.recordExecution(digestJobName, digestStatus);
       await this.repository.createAuditLog({
         action: AUDIT_ACTION.SEND_SUMMARY_DIGEST,
         targetType: AUDIT_TARGET_TYPE.CRON_JOB,
         targetId: digestJobName,
         details: {
-          status: CRON_JOB_STATUS.SUCCESS,
+          status: digestStatus,
           period: options.period,
           stats,
           recipientCount: sentCount,

@@ -11,6 +11,7 @@ export const EVENT_NAMES = {
   AUTH_PASSWORD_RESET_REQUESTED: "auth.password_reset_requested",
   AUTH_NEW_DEVICE_DETECTED: "auth.new_device_detected",
   AUTH_DEACTIVATION_REQUESTED: "auth.deactivation_requested",
+  NOTIFICATION_DISPATCH_REQUESTED: "notification.dispatch_requested",
   USER_SOFT_DELETED: "user.soft_deleted",
   FILE_UPLOADED_UNCONFIRMED: "file.uploaded_unconfirmed",
 
