@@ -2,7 +2,14 @@ import "dotenv/config";
 import { z } from "zod";
 import { DEFAULT_TWO_FACTOR_ISSUER } from "../common/constants/auth.constant";
 
-const envSchema = z
+function resolveAllowedOriginsRaw(env: {
+  CORS_ALLOWED_ORIGINS: string;
+  ALLOWED_ORIGINS: string;
+}): string {
+  return env.CORS_ALLOWED_ORIGINS.trim() || env.ALLOWED_ORIGINS.trim();
+}
+
+export const envSchema = z
   .object({
     // ── Core ─────────────────────────────────────────────────────────────────
     NODE_ENV: z
@@ -28,6 +35,8 @@ const envSchema = z
     JWT_KEY_ID: z.string().default("template-be-auth-key-1"),
     JWT_PRIVATE_KEY: z.string().default(""),
     JWT_PUBLIC_KEY: z.string().default(""),
+    JWT_ACCESS_PRIVATE_KEY_PATH: z.string().default(""),
+    JWT_ACCESS_PUBLIC_KEY_PATH: z.string().default(""),
     JWT_JWKS_CACHE_TTL_MS: z.coerce.number().int().positive().default(86400000),
     AUTH_JWKS_URL: z.string().default(""),
     JWT_ACCESS_SECRET: z.string().default("default_access_secret"),
@@ -60,6 +69,7 @@ const envSchema = z
 
     // ── CORS ─────────────────────────────────────────────────────────────────
     ALLOWED_ORIGINS: z.string().default("*"),
+    CORS_ALLOWED_ORIGINS: z.string().default(""),
 
     // ── Encryption ───────────────────────────────────────────────────────────
     ENCRYPTION_KEY: z.string().default(""),
@@ -68,7 +78,7 @@ const envSchema = z
     // ── Redis ─────────────────────────────────────────────────────────────────
     REDIS_URL: z.string().default(""),
     REDIS_HOST: z.string().default("localhost"),
-    REDIS_PORT: z.coerce.number().int().positive().default(6381),
+    REDIS_PORT: z.coerce.number().int().positive().default(6379),
     REDIS_PASSWORD: z.string().default(""),
     REDIS_ENABLED: z.string().default("true"),
 
@@ -170,6 +180,15 @@ const envSchema = z
     MAIL_USER: z.string().default(""),
     MAIL_PASS: z.string().default(""),
     MAIL_FROM: z.string().default("App Template <noreply@gmail.com>"),
+    SMTP_HOST: z.string().default(""),
+    SMTP_PORT: z.preprocess(
+      (v) => (v === "" || v === undefined ? undefined : v),
+      z.coerce.number().int().positive().optional(),
+    ),
+    SMTP_SECURE: z.string().default(""),
+    SMTP_USER: z.string().default(""),
+    SMTP_PASS: z.string().default(""),
+    SMTP_FROM: z.string().default(""),
 
     // ── Cloudflare Turnstile Captcha ──────────────────────────────────────────
     TURNSTILE_ENABLED: z.string().default("false"),
@@ -212,12 +231,16 @@ const envSchema = z
   .refine(
     (env) => {
       if (env.NODE_ENV !== "production") return true;
-      const origins = env.ALLOWED_ORIGINS.split(",").map((s) => s.trim());
-      return !origins.includes("*");
+      const rawOrigins = resolveAllowedOriginsRaw(env);
+      const origins = rawOrigins
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      return origins.length > 0 && !origins.includes("*");
     },
     {
       message:
-        "ALLOWED_ORIGINS must be explicitly set with trusted domains in production (wildcard * is not allowed)",
+        "ALLOWED_ORIGINS / CORS_ALLOWED_ORIGINS must be explicitly set with trusted domains in production (wildcard * is not allowed)",
       path: ["ALLOWED_ORIGINS"],
     },
   )
@@ -269,15 +292,17 @@ const envSchema = z
       if (env.NODE_ENV !== "production") return true;
       if (env.JWT_ALGORITHM === "RS256") {
         return (
-          typeof env.JWT_PRIVATE_KEY === "string" &&
-          env.JWT_PRIVATE_KEY.trim().length > 0
+          (typeof env.JWT_PRIVATE_KEY === "string" &&
+            env.JWT_PRIVATE_KEY.trim().length > 0) ||
+          (typeof env.JWT_ACCESS_PRIVATE_KEY_PATH === "string" &&
+            env.JWT_ACCESS_PRIVATE_KEY_PATH.trim().length > 0)
         );
       }
       return true;
     },
     {
       message:
-        "JWT_PRIVATE_KEY bắt buộc phải được cấu hình khi JWT_ALGORITHM=RS256 trong môi trường production (định dạng PEM, base64 hoặc đường dẫn file)",
+        "JWT_PRIVATE_KEY (hoặc JWT_ACCESS_PRIVATE_KEY_PATH) bắt buộc phải được cấu hình khi JWT_ALGORITHM=RS256 trong môi trường production (định dạng PEM, base64 hoặc đường dẫn file)",
       path: ["JWT_PRIVATE_KEY"],
     },
   )
@@ -412,8 +437,10 @@ export const envConfig = {
   jwt: {
     algorithm: _env.JWT_ALGORITHM,
     keyId: _env.JWT_KEY_ID,
-    privateKey: _env.JWT_PRIVATE_KEY,
-    publicKey: _env.JWT_PUBLIC_KEY,
+    privateKey:
+      _env.JWT_PRIVATE_KEY.trim() || _env.JWT_ACCESS_PRIVATE_KEY_PATH.trim(),
+    publicKey:
+      _env.JWT_PUBLIC_KEY.trim() || _env.JWT_ACCESS_PUBLIC_KEY_PATH.trim(),
     jwksCacheTtlMs: _env.JWT_JWKS_CACHE_TTL_MS,
     authJwksUrl: _env.AUTH_JWKS_URL,
     accessSecret: _env.JWT_ACCESS_SECRET,
@@ -442,7 +469,10 @@ export const envConfig = {
     token: _env.INTERNAL_SERVICE_TOKEN || "",
   },
   cors: {
-    allowedOrigins: _env.ALLOWED_ORIGINS.split(",").map((s) => s.trim()),
+    allowedOrigins: resolveAllowedOriginsRaw(_env)
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean),
   },
   r2: {
     accountId: _env.R2_ACCOUNT_ID,
@@ -520,12 +550,12 @@ export const envConfig = {
   appUrl: _env.APP_URL,
   renderExternalUrl: _env.RENDER_EXTERNAL_URL,
   mail: {
-    host: _env.MAIL_HOST,
-    port: _env.MAIL_PORT,
-    secure: _env.MAIL_SECURE === "true",
-    user: _env.MAIL_USER,
-    pass: _env.MAIL_PASS,
-    from: _env.MAIL_FROM,
+    host: _env.SMTP_HOST.trim() || _env.MAIL_HOST,
+    port: _env.SMTP_PORT ?? _env.MAIL_PORT,
+    secure: (_env.SMTP_SECURE.trim() || _env.MAIL_SECURE) === "true",
+    user: _env.SMTP_USER.trim() || _env.MAIL_USER,
+    pass: _env.SMTP_PASS || _env.MAIL_PASS,
+    from: _env.SMTP_FROM.trim() || _env.MAIL_FROM,
     resendApiKey: _env.RESEND_API_KEY,
     webhookUrl: _env.MAIL_WEBHOOK_URL,
   },

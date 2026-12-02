@@ -106,8 +106,14 @@ export class JwtKeyService {
       }
     }
 
-    // Nếu chưa có khóa hoặc khóa không hợp lệ: Tự động sinh cặp khóa RSA 2048-bit an toàn
+    // Nếu chưa có khóa hoặc khóa không hợp lệ: từ chối sinh ephemeral keypair trong production
     if (!keysValid) {
+      if (envConfig.nodeEnv === "production") {
+        throw new Error(
+          "[JwtKeyService] RS256 private/public key is missing or invalid in production; refusing to generate ephemeral keypair",
+        );
+      }
+
       const { publicKey: generatedPub, privateKey: generatedPriv } =
         crypto.generateKeyPairSync("rsa", {
           modulusLength: 2048,
