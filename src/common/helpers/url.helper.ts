@@ -1,4 +1,7 @@
 import dns from "node:dns";
+import http from "node:http";
+import https from "node:https";
+import net from "node:net";
 
 /**
  * URL & SSRF Helper
@@ -205,19 +208,22 @@ export async function resolveAndValidateDns(
   hostname: string,
   options: DnsValidationOptions = {},
 ): Promise<DnsValidationResult> {
-  const allowPrivate =
-    options.allowPrivate ?? process.env.NODE_ENV !== "production";
+  const allowPrivate = options.allowPrivate ?? false;
+  const cleanHost = hostname.trim().replace(/^\[|\]$/g, "");
 
   // 1. Nếu hostname là cú pháp IP thô hoặc localhost
   if (isPrivateOrReservedHost(hostname)) {
-    if (allowPrivate) {
-      return { isValid: true, ips: [hostname] };
+    if (!allowPrivate) {
+      return {
+        isValid: false,
+        ips: [hostname],
+        reason: `Hostname '${hostname}' is a private, loopback, or reserved address`,
+      };
     }
-    return {
-      isValid: false,
-      ips: [hostname],
-      reason: `Hostname '${hostname}' is a private, loopback, or reserved address`,
-    };
+    // IP thô trả luôn; hostname chữ (localhost) vẫn phải phân giải sang IP số
+    if (net.isIP(cleanHost) !== 0) {
+      return { isValid: true, ips: [cleanHost] };
+    }
   }
 
   // 2. Thực hiện DNS resolution lấy tất cả A và AAAA records
@@ -294,6 +300,74 @@ export interface SafeRedirectResult {
   redirectChain: string[];
   ips: string[];
   reason?: string;
+}
+
+/**
+ * HEAD request pin socket vào các IP đã validate (chống DNS Rebinding giữa bước check và bước connect).
+ */
+async function sendPinnedHeadRequest(
+  targetUrl: URL,
+  pinnedIps: string[],
+  timeoutMs: number,
+): Promise<{ status: number; locationHeader?: string }> {
+  const isHttps = targetUrl.protocol === "https:";
+  const transport = isHttps ? https : http;
+  const pinnedAddresses = pinnedIps
+    .map((ip) => ip.trim().replace(/^\[|\]$/g, ""))
+    .map((ip) => ({ address: ip, family: net.isIP(ip) }))
+    .filter(
+      (entry): entry is { address: string; family: 4 | 6 } =>
+        entry.family === 4 || entry.family === 6,
+    );
+  if (pinnedAddresses.length === 0) {
+    throw new Error(`No valid numeric IP resolved for '${targetUrl.hostname}'`);
+  }
+  pinnedAddresses.sort((a, b) => a.family - b.family);
+
+  const pinnedLookup = (_hostname: string, opts: any, cb?: any) => {
+    const callback = typeof opts === "function" ? opts : cb;
+    if (!callback) return;
+    if (opts && typeof opts === "object" && opts.all) {
+      callback(null, pinnedAddresses);
+      return;
+    }
+    const reqFamily = opts && typeof opts === "object" ? opts.family : 0;
+    const chosen =
+      (reqFamily === 4 || reqFamily === 6
+        ? pinnedAddresses.find((entry) => entry.family === reqFamily)
+        : undefined) ?? pinnedAddresses[0];
+    callback(null, chosen.address, chosen.family);
+  };
+
+  return new Promise((resolve, reject) => {
+    const req = transport.request(
+      {
+        protocol: targetUrl.protocol,
+        hostname: targetUrl.hostname.replace(/^\[|\]$/g, ""),
+        port: targetUrl.port || (isHttps ? 443 : 80),
+        path: `${targetUrl.pathname}${targetUrl.search}`,
+        method: "HEAD",
+        ...(pinnedAddresses.length > 1
+          ? ({ autoSelectFamily: true } as Record<string, unknown>)
+          : {}),
+        lookup: pinnedLookup as any,
+        ...(isHttps ? { servername: targetUrl.hostname } : {}),
+      },
+      (res) => {
+        res.resume();
+        const loc = res.headers.location;
+        resolve({
+          status: res.statusCode ?? 0,
+          locationHeader: Array.isArray(loc) ? loc[0] : loc,
+        });
+      },
+    );
+    req.setTimeout(timeoutMs, () => {
+      req.destroy(new Error(`Request timed out after ${timeoutMs}ms`));
+    });
+    req.on("error", (err) => reject(err));
+    req.end();
+  });
 }
 
 /**
@@ -393,20 +467,9 @@ export async function resolveSafeRedirectChain(
         const loc = res.headers["location"] || res.headers["Location"];
         locationHeader = Array.isArray(loc) ? loc[0] : loc;
       } else {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
-
-        try {
-          const res = await fetch(currentUrl, {
-            method: "HEAD",
-            redirect: "manual",
-            signal: controller.signal,
-          });
-          status = res.status;
-          locationHeader = res.headers.get("location") || undefined;
-        } finally {
-          clearTimeout(timeoutId);
-        }
+        const res = await sendPinnedHeadRequest(parsed, dnsResult.ips, timeoutMs);
+        status = res.status;
+        locationHeader = res.locationHeader;
       }
     } catch (err: any) {
       return {
