@@ -10,7 +10,7 @@ import {
 } from "./rbac.dto";
 
 export class RbacController {
-  private readonly service = new RbacService();
+  constructor(private readonly service: RbacService = new RbacService()) {}
 
   findAllRoles = async (req: Request, res: Response, next: NextFunction) => {
     try {

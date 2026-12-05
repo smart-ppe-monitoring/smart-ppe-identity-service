@@ -109,14 +109,14 @@ describe("SEC-19, SEC-20 & SEC-21 Security Remediation Test Suite", () => {
   // ──────────────────────────────────────────────────────────────────────────
   describe("SEC-20: Tombstone Soft Delete & Storage Cleanup Guard", () => {
     it("UserService.softDelete should apply tombstone to email, clear phone and delete R2 avatar", async () => {
-      const victimId = "v1000000-0000-0000-0000-000000000001";
+      const victimId = "b1000000-0000-4000-8000-000000000001";
       const adminId = "a1000000-0000-0000-0000-000000000001";
 
       const victimUser = {
         id: victimId,
         email: "victim@company.com",
         phoneNumber: "0901234567",
-        avatarUrl: `https://pub-cdn.ppe.local/avatars/${victimId}/avatar-123.webp`,
+        avatarUrl: `https://pub-cdn.ppe.local/avatars/${victimId}/1700000000123.webp`,
         role: { name: ROLES.USER },
         roleId: "role-user-1",
         isActive: true,
@@ -161,6 +161,7 @@ describe("SEC-19, SEC-20 & SEC-21 Security Remediation Test Suite", () => {
       };
 
       const mockR2Service = {
+        getPublicBaseUrl: () => "https://pub-cdn.ppe.local",
         deleteFile: async (key: string) => {
           deletedR2Key = key;
         },
@@ -201,7 +202,7 @@ describe("SEC-19, SEC-20 & SEC-21 Security Remediation Test Suite", () => {
       // 3. Verify R2 avatar deleted
       assert.strictEqual(
         deletedR2Key,
-        `avatars/${victimId}/avatar-123.webp`,
+        `avatars/${victimId}/1700000000123.webp`,
         "Avatar on R2 must be deleted when user is soft deleted",
       );
     });

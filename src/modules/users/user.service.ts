@@ -47,6 +47,14 @@ const SITE_STAFF_PII_PERMISSIONS: readonly string[] = [
   PERMISSIONS.USER_READ,
 ];
 
+export interface ActorUserContext {
+  id?: string;
+  roleId?: string | null;
+  role?: { name: string } | string | null;
+  siteId?: string | null;
+  siteIds?: string[];
+}
+
 export class UserService {
   private readonly repository: UserRepository;
   private readonly eventBus: EventBusService;
@@ -95,8 +103,108 @@ export class UserService {
     return roleName === ROLES.ADMIN;
   }
 
-  async getSummary(): Promise<UserSummaryDto> {
+  async getSummary(currentUser?: ActorUserContext): Promise<UserSummaryDto> {
+    if (currentUser) {
+      const isAdmin = await this.isAdministrativeUser(currentUser);
+      if (!isAdmin) {
+        const allowedSiteIds = this.resolveAllowedSiteIds(currentUser);
+        if (allowedSiteIds.length === 0) {
+          return {
+            total: 0,
+            active: 0,
+            twoFactor: 0,
+            locked: 0,
+            byRole: {},
+          };
+        }
+        return this.repository.getSummary(allowedSiteIds);
+      }
+    }
     return this.repository.getSummary();
+  }
+
+  private async assertSharedSiteAccess(
+    targetUser: { id?: string; siteIds?: string[] | null },
+    currentUser?: ActorUserContext,
+  ): Promise<void> {
+    if (!currentUser) {
+      return;
+    }
+    const isAdmin = await this.isAdministrativeUser(currentUser);
+    if (isAdmin || (currentUser.id && targetUser.id === currentUser.id)) {
+      return;
+    }
+    const allowedSiteIds = this.resolveAllowedSiteIds(currentUser);
+    const targetSiteIds = Array.isArray(targetUser.siteIds)
+      ? targetUser.siteIds
+      : [];
+    const hasSharedSite =
+      allowedSiteIds.length > 0 &&
+      targetSiteIds.some((s: string) => allowedSiteIds.includes(s));
+    if (!hasSharedSite) {
+      throw new AppError(
+        "Bạn không có quyền truy cập người dùng ngoài công trường được phân công",
+        403,
+        ERROR_CODE.FORBIDDEN,
+      );
+    }
+  }
+
+  private resolveSafeOwnedAvatarKey(
+    avatarUrl: string | null | undefined,
+    userId: string,
+  ): string | null {
+    if (!avatarUrl || /\.\.|\\|%2e|%2f|%5c/i.test(avatarUrl)) {
+      return null;
+    }
+
+    let parsed: URL;
+    try {
+      parsed = new URL(avatarUrl);
+    } catch {
+      return null;
+    }
+
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return null;
+    }
+
+    const r2ServicePublicBase =
+      typeof (this.r2Service as any)?.getPublicBaseUrl === "function"
+        ? String((this.r2Service as any).getPublicBaseUrl() || "")
+        : "";
+    const managedBases = Array.from(
+      new Set(
+        [envConfig.r2.publicBaseUrl, r2ServicePublicBase]
+          .map((base) => (base || "").trim().replace(/\/+$/, ""))
+          .filter((base) => base.length > 0),
+      ),
+    );
+
+    const cleanUrl = `${parsed.origin}${parsed.pathname}`;
+    let key: string | null = null;
+    if (managedBases.length > 0) {
+      const matchedBase = managedBases.find((base) =>
+        cleanUrl.startsWith(`${base}/`),
+      );
+      if (!matchedBase) {
+        return null;
+      }
+      key = cleanUrl.slice(matchedBase.length + 1);
+    } else {
+      key = parsed.pathname.replace(/^\/+/, "");
+    }
+
+    const expectedPrefix = `avatars/${userId}/`;
+    if (
+      !key ||
+      !/^avatars\/[a-f0-9-]+\/\d+\.[a-z]+$/.test(key) ||
+      !key.startsWith(expectedPrefix)
+    ) {
+      return null;
+    }
+
+    return key;
   }
 
   private resolveAllowedSiteIds(currentUser?: {
@@ -239,8 +347,13 @@ export class UserService {
     return user;
   }
 
-  async create(data: CreateUserDto, actorId?: string) {
-    const existing = await this.repository.findByEmail(data.email);
+  async create(
+    data: CreateUserDto,
+    actorId?: string,
+    currentUser?: ActorUserContext,
+  ) {
+    const normalizedEmail = data.email.trim().toLowerCase();
+    const existing = await this.repository.findByEmail(normalizedEmail);
 
     if (existing) {
       throw new AppError(
@@ -265,14 +378,14 @@ export class UserService {
 
     // Vertical hierarchy check: Only administrative users can create other administrative users
     if (isTargetAdmin) {
-      if (!actorId) {
+      if (!actorId && !currentUser) {
         throw new AppError(
           "Bạn không có quyền khởi tạo tài khoản Quản trị viên (Admin)",
           403,
           ERROR_CODE.FORBIDDEN,
         );
       }
-      const actor = await this.findById(actorId);
+      const actor = currentUser ?? (await this.findById(actorId!));
       const isActorAdmin = await this.isAdministrativeUser(actor);
       if (!isActorAdmin) {
         throw new AppError(
@@ -283,23 +396,78 @@ export class UserService {
       }
     }
 
+    let effectiveSiteIds: string[] = data.siteIds
+      ? Array.from(new Set(data.siteIds))
+      : [];
+
+    if (currentUser) {
+      const isActorAdmin = await this.isAdministrativeUser(currentUser);
+      if (!isActorAdmin) {
+        const allowedSiteIds = this.resolveAllowedSiteIds(currentUser);
+        if (allowedSiteIds.length === 0) {
+          throw new AppError(
+            "Bạn không có quyền tạo người dùng ngoài phạm vi công trường được phân công",
+            403,
+            ERROR_CODE.FORBIDDEN,
+          );
+        }
+        if (data.siteIds !== undefined) {
+          if (
+            data.siteIds.length === 0 ||
+            data.siteIds.some((sid) => !allowedSiteIds.includes(sid))
+          ) {
+            throw new AppError(
+              "Bạn không có quyền gán người dùng vào công trường ngoài phạm vi được phân công",
+              403,
+              ERROR_CODE.FORBIDDEN,
+            );
+          }
+          effectiveSiteIds = Array.from(new Set(data.siteIds));
+        } else {
+          effectiveSiteIds = [allowedSiteIds[0]];
+        }
+      }
+    } else if (data.siteIds !== undefined && actorId) {
+      const actor = await this.findById(actorId);
+      const isActorAdmin = await this.isAdministrativeUser(actor);
+      if (!isActorAdmin) {
+        const allowedSiteIds = this.resolveAllowedSiteIds(actor);
+        if (
+          data.siteIds.length === 0 ||
+          allowedSiteIds.length === 0 ||
+          data.siteIds.some((sid) => !allowedSiteIds.includes(sid))
+        ) {
+          throw new AppError(
+            "Bạn không có quyền gán người dùng vào công trường ngoài phạm vi được phân công",
+            403,
+            ERROR_CODE.FORBIDDEN,
+          );
+        }
+      }
+    }
+
     const passwordHash = await bcrypt.hash(data.password, 10);
 
     return this.repository.create({
-      email: data.email,
+      email: normalizedEmail,
       passwordHash,
       roleId: data.roleId,
       fullName: data.fullName,
       phoneNumber: data.phoneNumber,
-      siteIds: data.siteIds || [],
+      siteIds: effectiveSiteIds,
       isActive: true, // Admin-created users are active by default
       emailVerifiedAt: new Date(),
       mustChangePassword: data.mustChangePassword ?? true,
     });
   }
 
-  async update(id: string, data: UpdateUserDto, actorId?: string) {
-    const existing = await this.findById(id);
+  async update(
+    id: string,
+    data: UpdateUserDto,
+    actorId?: string,
+    currentUser?: ActorUserContext,
+  ) {
+    const existing = await this.findById(id, currentUser);
 
     const isTargetAdmin = await this.isAdministrativeUser(existing);
 
@@ -366,7 +534,7 @@ export class UserService {
       isActive?: boolean;
       emailVerifiedAt?: Date | null;
       fullName?: string;
-      phoneNumber?: string;
+      phoneNumber?: string | null;
       siteIds?: string[];
     } = {};
 
@@ -377,8 +545,10 @@ export class UserService {
       }
     }
     if (data.fullName !== undefined) updatePayload.fullName = data.fullName;
-    if (data.phoneNumber !== undefined)
-      updatePayload.phoneNumber = data.phoneNumber;
+    if (data.phoneNumber !== undefined) {
+      updatePayload.phoneNumber =
+        data.phoneNumber === "" ? null : data.phoneNumber;
+    }
     if (data.siteIds !== undefined)
       updatePayload.siteIds = Array.from(new Set(data.siteIds));
 
@@ -438,6 +608,7 @@ export class UserService {
     id: string,
     adminId: string,
     metadata?: { ipAddress?: string; userAgent?: string },
+    currentUser?: ActorUserContext,
   ) {
     if (id === adminId) {
       throw new AppError(
@@ -446,7 +617,7 @@ export class UserService {
         ERROR_CODE.VALIDATION_ERROR,
       );
     }
-    const userToDelete = await this.findById(id);
+    const userToDelete = await this.findById(id, currentUser);
 
     // Vertical hierarchy check: Only administrative users can delete other administrative users
     const isTargetAdmin = await this.isAdministrativeUser(userToDelete);
@@ -489,18 +660,11 @@ export class UserService {
     });
     permissionCacheService.invalidateUser(id);
 
-    // Dọn dẹp avatar R2 của người dùng bị xóa mềm
+    // Dọn dẹp avatar R2 của người dùng bị xóa mềm (chặn path traversal & URL ngoài bucket)
     if (userToDelete.avatarUrl) {
       try {
-        let key: string | null = null;
-        const base = envConfig.r2.publicBaseUrl.replace(/\/$/, "");
-        if (base && userToDelete.avatarUrl.startsWith(base)) {
-          key = userToDelete.avatarUrl.slice(base.length + 1);
-        } else if (userToDelete.avatarUrl.includes(`avatars/${id}/`)) {
-          const idx = userToDelete.avatarUrl.indexOf(`avatars/${id}/`);
-          key = userToDelete.avatarUrl.slice(idx);
-        }
-        if (key && key.startsWith(`avatars/${id}/`)) {
+        const key = this.resolveSafeOwnedAvatarKey(userToDelete.avatarUrl, id);
+        if (key) {
           this.r2Service.deleteFile(key).catch(() => {});
         }
       } catch {
@@ -542,8 +706,13 @@ export class UserService {
     id: string,
     adminId: string,
     metadata?: { ipAddress?: string; userAgent?: string },
+    currentUser?: ActorUserContext,
   ) {
     const userToRestore = await this.repository.findWithDeleted(id);
+
+    if (userToRestore) {
+      await this.assertSharedSiteAccess(userToRestore, currentUser);
+    }
 
     if (!userToRestore || !userToRestore.deletedAt) {
       throw new AppError(
@@ -593,8 +762,9 @@ export class UserService {
     data: AdminResetPasswordDto,
     adminId: string,
     metadata?: { ipAddress?: string; userAgent?: string },
+    currentUser?: ActorUserContext,
   ): Promise<AdminResetPasswordResponseDto> {
-    const targetUser = await this.findById(id);
+    const targetUser = await this.findById(id, currentUser);
 
     // Vertical hierarchy check: Only administrative users can reset password for other administrative users
     const isTargetAdmin = await this.isAdministrativeUser(targetUser);
@@ -642,8 +812,8 @@ export class UserService {
 
   // ────── Session Management ──────
 
-  async getUserSessions(userId: string) {
-    await this.findById(userId);
+  async getUserSessions(userId: string, currentUser?: ActorUserContext) {
+    await this.findById(userId, currentUser);
     const sessions = await this.repository.findSessionsByUserId(userId);
     return sessions.map((s) => ({
       id: s.id,
@@ -659,8 +829,9 @@ export class UserService {
     sessionId: string,
     adminId?: string,
     metadata?: { ipAddress?: string; userAgent?: string },
+    currentUser?: ActorUserContext,
   ) {
-    const user = await this.findById(userId);
+    const user = await this.findById(userId, currentUser);
     const isTargetAdmin = await this.isAdministrativeUser(user);
     if (isTargetAdmin && adminId && adminId !== userId) {
       const actor = await this.findById(adminId);
@@ -698,8 +869,9 @@ export class UserService {
     userId: string,
     adminId?: string,
     metadata?: { ipAddress?: string; userAgent?: string },
+    currentUser?: ActorUserContext,
   ) {
-    const user = await this.findById(userId);
+    const user = await this.findById(userId, currentUser);
     const isTargetAdmin = await this.isAdministrativeUser(user);
     if (isTargetAdmin && adminId && adminId !== userId) {
       const actor = await this.findById(adminId);
@@ -728,8 +900,8 @@ export class UserService {
 
   // ────── Device Management ──────
 
-  async getUserDevices(userId: string) {
-    await this.findById(userId);
+  async getUserDevices(userId: string, currentUser?: ActorUserContext) {
+    await this.findById(userId, currentUser);
     const devices = await this.repository.findDevicesByUserId(userId);
     return devices.map((d) => ({
       id: d.id,
@@ -745,8 +917,9 @@ export class UserService {
     deviceId: string,
     adminId?: string,
     metadata?: { ipAddress?: string; userAgent?: string },
+    currentUser?: ActorUserContext,
   ) {
-    const user = await this.findById(userId);
+    const user = await this.findById(userId, currentUser);
     const isTargetAdmin = await this.isAdministrativeUser(user);
     if (isTargetAdmin && adminId && adminId !== userId) {
       const actor = await this.findById(adminId);

@@ -424,15 +424,18 @@ export class RbacService {
       targetRole.name === ROLES.ADMIN ||
       targetPermissions.has(PERMISSIONS.USER_ROLE_ASSIGN) ||
       targetPermissions.has(PERMISSIONS.ROLE_PERMISSION_ASSIGN);
+    const isCurrentAdminRole = currentUser.role?.name === ROLES.ADMIN;
 
-    // SEC-05 Fix: Privilege escalation guard
-    // Tách bạch rõ ràng: Chỉ người dùng mang vai trò thực tế ADMIN (actor.role.name === ROLES.ADMIN)
-    // mới có quyền cấp vai trò Quản trị viên (hoặc vai trò có quyền phân quyền) cho người dùng khác.
-    // Tuyệt đối không dùng quyền ủy nhiệm USER_ROLE_ASSIGN để xác định danh phận Admin (tránh vòng tròn quyền).
-    if (isTargetAdmin) {
+    // SEC-05 Fix: Privilege escalation & vertical hierarchy guard
+    // Chỉ người dùng mang vai trò thực tế ADMIN (actor.role.name === ROLES.ADMIN)
+    // mới có quyền cấp vai trò Quản trị viên (hoặc vai trò có quyền phân quyền) cho người dùng khác,
+    // đồng thời mới có quyền thay đổi hoặc hạ vai trò của một tài khoản ADMIN hiện tại.
+    if (isTargetAdmin || isCurrentAdminRole) {
       if (!context?.actorId) {
         throw new AppError(
-          "Chỉ Quản trị viên (Admin) mới có quyền cấp vai trò Quản trị viên cho người dùng",
+          isCurrentAdminRole && !isTargetAdmin
+            ? "Chỉ Quản trị viên (Admin) mới có quyền thay đổi hoặc hạ vai trò của Quản trị viên"
+            : "Chỉ Quản trị viên (Admin) mới có quyền cấp vai trò Quản trị viên cho người dùng",
           403,
           ERROR_CODE.FORBIDDEN,
         );
@@ -442,7 +445,9 @@ export class RbacService {
 
       if (!isActorAdmin) {
         throw new AppError(
-          "Chỉ Quản trị viên (Admin) mới có quyền cấp vai trò Quản trị viên cho người dùng",
+          isCurrentAdminRole && !isTargetAdmin
+            ? "Chỉ Quản trị viên (Admin) mới có quyền thay đổi hoặc hạ vai trò của Quản trị viên"
+            : "Chỉ Quản trị viên (Admin) mới có quyền cấp vai trò Quản trị viên cho người dùng",
           403,
           ERROR_CODE.FORBIDDEN,
         );
@@ -455,7 +460,6 @@ export class RbacService {
       !currentUser.deletedAt &&
       currentUser.roleId !== targetRole.id
     ) {
-      const isCurrentAdminRole = currentUser.role?.name === ROLES.ADMIN;
       const isTargetAdminRole = targetRole.name === ROLES.ADMIN;
 
       if (isCurrentAdminRole && !isTargetAdminRole) {

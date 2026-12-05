@@ -46,8 +46,8 @@ describe("Post-Audit Security Hardening Verification Suite", () => {
     );
   });
 
-  // 2. Verify BOLA / IDOR Protection in Reporting Service
-  it("VULN-HIGH-01: should enforce object-level ownership check (BOLA) on report download", () => {
+  // 2. Verify BOLA / IDOR Protection in Reporting Service (Fail-Closed Site Tenancy)
+  it("VULN-HIGH-01: should enforce fail-closed site-tenancy BOLA on report download", () => {
     const reportingServicePath = path.resolve(
       rootDir,
       "smart-ppe-reporting-service/src/modules/reporting/reporting.service.ts",
@@ -55,8 +55,10 @@ describe("Post-Audit Security Hardening Verification Suite", () => {
     const reportingContent = fs.readFileSync(reportingServicePath, "utf-8");
 
     assert.ok(
-      reportingContent.includes("userRole !== ROLES.ADMIN && (!userId || report.generatedBy !== userId)"),
-      "[FAIL] ReportingService does not check userRole and generatedBy ownership!",
+      reportingContent.includes("assertCanAccessReportGeneration") &&
+        reportingContent.includes("userRole === ROLES.ADMIN") &&
+        reportingContent.includes("!permittedSites.includes(report.siteId)"),
+      "[FAIL] ReportingService does not enforce fail-closed site-tenancy BOLA guard on report download!",
     );
     assert.ok(
       reportingContent.includes("ERROR_CODE.FORBIDDEN"),
@@ -69,8 +71,10 @@ describe("Post-Audit Security Hardening Verification Suite", () => {
     );
     const controllerContent = fs.readFileSync(reportingControllerPath, "utf-8");
     assert.ok(
-      controllerContent.includes("req.user?.id") && controllerContent.includes("req.user?.role"),
-      "[FAIL] ReportingController does not pass user credentials to download service!",
+      controllerContent.includes("req.user?.id") &&
+        controllerContent.includes("req.user?.role") &&
+        controllerContent.includes("this.extractUserSiteIds(req)"),
+      "[FAIL] ReportingController does not pass user credentials and siteIds to download service!",
     );
   });
 

@@ -11,9 +11,9 @@ import {
 export class UserController {
   constructor(private readonly service: UserService = new UserService()) {}
 
-  getSummary = async (_req: Request, res: Response, next: NextFunction) => {
+  getSummary = async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const data = await this.service.getSummary();
+      const data = await this.service.getSummary(req.user);
 
       res.json({
         success: true,
@@ -55,7 +55,7 @@ export class UserController {
   create = async (req: Request, res: Response, next: NextFunction) => {
     try {
       const body = req.body as CreateUserDto;
-      const result = await this.service.create(body, req.user?.id);
+      const result = await this.service.create(body, req.user?.id, req.user);
 
       res.status(201).json({
         success: true,
@@ -73,6 +73,7 @@ export class UserController {
         req.params.id,
         body,
         req.user?.id,
+        req.user,
       );
 
       res.json({
@@ -103,10 +104,15 @@ export class UserController {
     try {
       const { id } = req.params;
       const adminId = req.user.id;
-      await this.service.softDelete(id, adminId, {
-        ipAddress: req.ip,
-        userAgent: req.headers["user-agent"],
-      });
+      await this.service.softDelete(
+        id,
+        adminId,
+        {
+          ipAddress: req.ip,
+          userAgent: req.headers["user-agent"],
+        },
+        req.user,
+      );
 
       res.json({
         success: true,
@@ -121,10 +127,15 @@ export class UserController {
     try {
       const { id } = req.params;
       const adminId = req.user.id;
-      const result = await this.service.restore(id, adminId, {
-        ipAddress: req.ip,
-        userAgent: req.headers["user-agent"],
-      });
+      const result = await this.service.restore(
+        id,
+        adminId,
+        {
+          ipAddress: req.ip,
+          userAgent: req.headers["user-agent"],
+        },
+        req.user,
+      );
 
       res.json({
         success: true,
@@ -145,10 +156,16 @@ export class UserController {
       const { id } = req.params;
       const body = req.body as AdminResetPasswordDto;
       const adminId = req.user.id;
-      const result = await this.service.adminResetPassword(id, body, adminId, {
-        ipAddress: req.ip,
-        userAgent: req.headers["user-agent"],
-      });
+      const result = await this.service.adminResetPassword(
+        id,
+        body,
+        adminId,
+        {
+          ipAddress: req.ip,
+          userAgent: req.headers["user-agent"],
+        },
+        req.user,
+      );
 
       res.json({
         success: true,
@@ -164,7 +181,7 @@ export class UserController {
 
   getUserSessions = async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const data = await this.service.getUserSessions(req.params.id);
+      const data = await this.service.getUserSessions(req.params.id, req.user);
       res.json({ success: true, data });
     } catch (error) {
       next(error);
@@ -182,6 +199,7 @@ export class UserController {
         req.params.sessionId,
         req.user?.id,
         { ipAddress: req.ip, userAgent: req.headers["user-agent"] },
+        req.user,
       );
       res.json({ success: true, message: "Phiên đăng nhập đã được thu hồi" });
     } catch (error) {
@@ -199,6 +217,7 @@ export class UserController {
         req.params.id,
         req.user?.id,
         { ipAddress: req.ip, userAgent: req.headers["user-agent"] },
+        req.user,
       );
       res.json({
         success: true,
@@ -214,7 +233,7 @@ export class UserController {
 
   getUserDevices = async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const data = await this.service.getUserDevices(req.params.id);
+      const data = await this.service.getUserDevices(req.params.id, req.user);
       res.json({ success: true, data });
     } catch (error) {
       next(error);
@@ -232,6 +251,7 @@ export class UserController {
         req.params.deviceId,
         req.user?.id,
         { ipAddress: req.ip, userAgent: req.headers["user-agent"] },
+        req.user,
       );
       res.json({
         success: true,

@@ -382,8 +382,79 @@ export class UserRepository {
 
   /**
    * Tổng hợp số liệu KPI người dùng chưa bị xóa mềm trực tiếp trên database.
+   * Khi truyền `allowedSiteIds` (non-admin), chỉ đếm người dùng có giao với ít nhất 1 công trường được phân công.
    */
-  async getSummary(): Promise<UserSummaryDto> {
+  async getSummary(allowedSiteIds?: string[]): Promise<UserSummaryDto> {
+    if (Array.isArray(allowedSiteIds)) {
+      const normalizedSiteIds = Array.from(
+        new Set(allowedSiteIds.map((id) => id.trim()).filter(Boolean)),
+      );
+      if (normalizedSiteIds.length === 0) {
+        return {
+          total: 0,
+          active: 0,
+          twoFactor: 0,
+          locked: 0,
+          byRole: {},
+        };
+      }
+
+      const now = new Date();
+      const siteScopeFilter = Prisma.sql`AND coalesce(site_ids, ARRAY[]::text[]) && ARRAY[${Prisma.join(normalizedSiteIds)}]::text[]`;
+      const joinedSiteScopeFilter = Prisma.sql`AND coalesce(u.site_ids, ARRAY[]::text[]) && ARRAY[${Prisma.join(normalizedSiteIds)}]::text[]`;
+
+      const [kpiRows, roleRows] = await this.db.$transaction([
+        this.db.$queryRaw<
+          Array<{
+            total: bigint;
+            active: bigint;
+            two_factor: bigint;
+            locked: bigint;
+          }>
+        >`
+          SELECT
+            COUNT(*)::bigint AS total,
+            COUNT(*) FILTER (WHERE is_active = true AND (locked_until IS NULL OR locked_until <= (${now}::timestamptz AT TIME ZONE 'UTC')))::bigint AS active,
+            COUNT(*) FILTER (WHERE two_factor_enabled = true)::bigint AS two_factor,
+            COUNT(*) FILTER (WHERE is_active = false OR (locked_until IS NOT NULL AND locked_until > (${now}::timestamptz AT TIME ZONE 'UTC')))::bigint AS locked
+          FROM users
+          WHERE deleted_at IS NULL
+          ${siteScopeFilter}
+        `,
+        this.db.$queryRaw<
+          Array<{
+            role_name: string;
+            count: bigint;
+          }>
+        >`
+          SELECT
+            r.name AS role_name,
+            COUNT(*)::bigint AS count
+          FROM users u
+          INNER JOIN roles r ON u.role_id = r.id
+          WHERE u.deleted_at IS NULL
+          ${joinedSiteScopeFilter}
+          GROUP BY r.name
+        `,
+      ]);
+
+      const summary = kpiRows[0];
+      const byRole: Record<string, number> = {};
+      for (const row of roleRows) {
+        if (row.role_name) {
+          byRole[row.role_name] = Number(row.count ?? 0);
+        }
+      }
+
+      return {
+        total: Number(summary?.total ?? 0),
+        active: Number(summary?.active ?? 0),
+        twoFactor: Number(summary?.two_factor ?? 0),
+        locked: Number(summary?.locked ?? 0),
+        byRole,
+      };
+    }
+
     const now = new Date();
 
     const [kpiRows, roleRows] = await this.db.$transaction([
@@ -460,7 +531,10 @@ export class UserRepository {
 
   findByEmail(email: string) {
     return prisma.user.findFirst({
-      where: { email, deletedAt: null },
+      where: {
+        email: { equals: email.trim().toLowerCase(), mode: "insensitive" },
+        deletedAt: null,
+      },
       select: userSelect,
     });
   }
@@ -603,7 +677,7 @@ export class UserRepository {
       isActive?: boolean;
       emailVerifiedAt?: Date | null;
       fullName?: string;
-      phoneNumber?: string;
+      phoneNumber?: string | null;
       siteIds?: string[];
     },
   ) {

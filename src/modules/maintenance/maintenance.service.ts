@@ -163,6 +163,9 @@ export class MaintenanceService {
     });
 
     this.cacheService.invalidate();
+    if (typeof (this.cacheService as any).syncRedisState === "function") {
+      await this.cacheService.syncRedisState(updatedConfig);
+    }
 
     // Broadcast SSE event
     sseManagerService.broadcast({
@@ -295,6 +298,9 @@ export class MaintenanceService {
     });
 
     this.cacheService.invalidate();
+    if (typeof (this.cacheService as any).syncRedisState === "function") {
+      await this.cacheService.syncRedisState(updatedConfig);
+    }
 
     // Broadcast SSE event
     sseManagerService.broadcast({
@@ -355,6 +361,9 @@ export class MaintenanceService {
     });
 
     this.cacheService.invalidate();
+    if (typeof (this.cacheService as any).syncRedisState === "function") {
+      await this.cacheService.syncRedisState(updatedConfig);
+    }
 
     // Broadcast SSE event nhất quán với trạng thái đã lưu trong CSDL
     sseManagerService.broadcast({

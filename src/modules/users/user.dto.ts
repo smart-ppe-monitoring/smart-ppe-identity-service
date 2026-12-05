@@ -36,7 +36,7 @@ export interface CreateUserDto {
 export interface UpdateUserDto {
   isActive?: boolean;
   fullName?: string;
-  phoneNumber?: string;
+  phoneNumber?: string | null;
   siteIds?: string[];
 }
 

@@ -1,8 +1,41 @@
 import { MaintenanceConfig } from "@prisma/client";
 import IORedis from "ioredis";
 import { envConfig } from "../../config/env.config";
-import { MAINTENANCE_PUBSUB_CHANNEL } from "../constants/maintenance.constant";
+import {
+  MAINTENANCE_PUBSUB_CHANNEL,
+  MAINTENANCE_REDIS_KEY,
+  MAINTENANCE_STATUS,
+} from "../constants/maintenance.constant";
 import { maintenanceRepository } from "../../modules/maintenance/maintenance.repository";
+
+export interface SharedMaintenancePayload {
+  enabled: boolean;
+  status: string;
+  title: string;
+  message: string;
+  startAt: string | null;
+  estimatedEndAt: string | null;
+}
+
+export interface MaintenanceRedisClient {
+  set: (key: string, value: string) => Promise<unknown>;
+  del: (...keys: string[]) => Promise<unknown>;
+}
+
+export function serializeMaintenancePayload(
+  config: MaintenanceConfig,
+): SharedMaintenancePayload {
+  return {
+    enabled: Boolean(config.enabled),
+    status: config.status,
+    title: config.title,
+    message: config.message,
+    startAt: config.startAt ? new Date(config.startAt).toISOString() : null,
+    estimatedEndAt: config.estimatedEndAt
+      ? new Date(config.estimatedEndAt).toISOString()
+      : null,
+  };
+}
 
 interface CacheEntry {
   config: MaintenanceConfig;
@@ -29,11 +62,10 @@ export class MaintenanceCacheService {
 
   private initRedisPubSub(): void {
     try {
-      const redisOptions = {
+      const baseRedisOptions = {
         host: envConfig.redis.host,
         port: envConfig.redis.port,
         password: envConfig.redis.password,
-        maxRetriesPerRequest: null,
         enableReadyCheck: false,
         lazyConnect: true,
         retryStrategy: (times: number) => {
@@ -45,8 +77,15 @@ export class MaintenanceCacheService {
         },
       };
 
-      this.redisPublisher = new IORedis(redisOptions);
-      this.redisSubscriber = new IORedis(redisOptions);
+      this.redisPublisher = new IORedis({
+        ...baseRedisOptions,
+        maxRetriesPerRequest: 2,
+        connectTimeout: 3000,
+      });
+      this.redisSubscriber = new IORedis({
+        ...baseRedisOptions,
+        maxRetriesPerRequest: null,
+      });
 
       this.redisSubscriber.on("connect", () => {
         this.isRedisAvailable = true;
@@ -58,6 +97,10 @@ export class MaintenanceCacheService {
             );
           }
         });
+      });
+
+      this.redisPublisher.on("ready", () => {
+        this.isRedisAvailable = true;
       });
 
       this.redisSubscriber.on("message", (channel, message) => {
@@ -90,6 +133,44 @@ export class MaintenanceCacheService {
     } catch {
       this.isRedisAvailable = false;
     }
+  }
+
+  async syncRedisState(
+    config: MaintenanceConfig,
+    redisClient?: MaintenanceRedisClient,
+  ): Promise<void> {
+    this.set(config);
+    const client = redisClient ?? this.redisPublisher;
+    if (!client) {
+      return;
+    }
+
+    try {
+      const isMaintenanceActive =
+        Boolean(config.enabled) ||
+        config.status !== MAINTENANCE_STATUS.ONLINE;
+      if (isMaintenanceActive) {
+        await client.set(
+          MAINTENANCE_REDIS_KEY,
+          JSON.stringify(serializeMaintenancePayload(config)),
+        );
+      } else {
+        await client.del(MAINTENANCE_REDIS_KEY);
+      }
+    } catch (err: any) {
+      console.warn(
+        "[MaintenanceCacheService] Failed to sync system:maintenance key to Redis:",
+        err?.message || err,
+      );
+    }
+  }
+
+  async warmUp(
+    key = "DEFAULT",
+    redisClient?: MaintenanceRedisClient,
+  ): Promise<void> {
+    const config = await this.getConfig(key);
+    await this.syncRedisState(config, redisClient);
   }
 
   async getConfig(key = "DEFAULT"): Promise<MaintenanceConfig> {

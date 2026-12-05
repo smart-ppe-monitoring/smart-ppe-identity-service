@@ -43,6 +43,14 @@ const server = app.listen(PORT, async () => {
     console.warn("[SystemConfig] Failed to seed default configs:", err.message);
   });
 
+  // Sync current maintenance state to shared Redis key for satellite microservices
+  await maintenanceCacheService.warmUp().catch((err) => {
+    console.warn(
+      "[Maintenance] Failed to sync maintenance state to Redis:",
+      err.message,
+    );
+  });
+
   // Start background workers, outbox relay and register cron schedules
   if (process.env.NOTIFICATION_SERVICE_STANDALONE !== "true") {
     emailWorker.start();

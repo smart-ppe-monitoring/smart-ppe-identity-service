@@ -19,3 +19,4 @@ export const DEFAULT_MAINTENANCE_CONFIG = {
 } as const;
 
 export const MAINTENANCE_PUBSUB_CHANNEL = "maintenance:events";
+export const MAINTENANCE_REDIS_KEY = "system:maintenance";

@@ -2,7 +2,10 @@ import { Router } from "express";
 import { IntegrationController } from "./integration.controller";
 import { authMiddleware } from "../../middlewares/auth.middleware";
 import { apiKeyAuthMiddleware } from "../../middlewares/api-key.middleware";
-import { requirePermission } from "../../middlewares/permission.middleware";
+import {
+  requirePermission,
+  requireAnyPermission,
+} from "../../middlewares/permission.middleware";
 import { requireFeatureFlag } from "../../middlewares/feature-flag.middleware";
 import { validate } from "../../middlewares/validate.middleware";
 import { PERMISSIONS } from "../../common/constants/permission.constant";
@@ -131,6 +134,10 @@ router.post(
 router.post(
   "/jobs/trigger",
   apiKeyAuthMiddleware,
+  requireAnyPermission(
+    PERMISSIONS.WEBHOOK_MANAGE,
+    PERMISSIONS.API_KEY_MANAGE,
+  ),
   validate(triggerJobSchema),
   controller.triggerDemoJob,
 );

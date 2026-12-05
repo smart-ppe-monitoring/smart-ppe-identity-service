@@ -61,6 +61,18 @@ export function isSensitiveSystemConfig(config: {
   );
 }
 
+export function maskSecurityConfigForViewer<
+  T extends { category?: string | null; value: unknown },
+>(item: T, canViewSensitive = true): T {
+  if (!canViewSensitive && item.category === SYSTEM_CONFIG_CATEGORY.SECURITY) {
+    return {
+      ...item,
+      value: SYSTEM_CONFIG_REDACTED_VALUE,
+    };
+  }
+  return item;
+}
+
 export function parseBooleanFlag(value: unknown, defaultState = true): boolean {
   if (typeof value === "boolean") return value;
   if (typeof value === "number") return value !== 0;
@@ -185,7 +197,10 @@ export class SystemConfigService {
   /**
    * Lấy bản ghi cấu hình đầy đủ theo key.
    */
-  async findByKey(key: string): Promise<SystemConfigItemDto> {
+  async findByKey(
+    key: string,
+    options?: { canViewSensitive?: boolean },
+  ): Promise<SystemConfigItemDto> {
     if (isReservedCronConfig({ key })) {
       throw new AppError(
         `System configuration '${key}' not found`,
@@ -201,7 +216,10 @@ export class SystemConfigService {
         ERROR_CODE.NOT_FOUND,
       );
     }
-    return config;
+    return maskSecurityConfigForViewer(
+      config,
+      options?.canViewSensitive ?? true,
+    );
   }
 
   /**
@@ -263,8 +281,29 @@ export class SystemConfigService {
   /**
    * Lấy danh sách cấu hình theo bộ lọc (dành cho Admin).
    */
-  async findAll(query: SystemConfigQueryDto) {
-    return this.repository.findAll(query);
+  async findAll(
+    query: SystemConfigQueryDto,
+    options?: { canViewSensitive?: boolean },
+  ) {
+    const canViewSensitive = options?.canViewSensitive ?? true;
+    const result = await this.repository.findAll(query);
+    if (canViewSensitive) {
+      return result;
+    }
+    if (Array.isArray(result)) {
+      return result.map((item) =>
+        maskSecurityConfigForViewer(item, canViewSensitive),
+      );
+    }
+    if (result && Array.isArray((result as any).data)) {
+      return {
+        ...result,
+        data: (result as any).data.map((item: any) =>
+          maskSecurityConfigForViewer(item, canViewSensitive),
+        ),
+      };
+    }
+    return result;
   }
 
   /**
@@ -386,7 +425,23 @@ export class SystemConfigService {
     data: ToggleFeatureFlagDto,
     context?: { actorId?: string; ipAddress?: string; userAgent?: string },
   ) {
+    if (isReservedCronConfig({ key })) {
+      throw new AppError(
+        `Configuration key '${key}' is reserved for scheduled cron jobs and must be managed via /cron/jobs`,
+        400,
+        ERROR_CODE.VALIDATION_ERROR,
+      );
+    }
+
     const existing = await this.repository.findByKey(key);
+    if (existing && isReservedCronConfig(existing)) {
+      throw new AppError(
+        `Configuration key '${key}' is reserved for scheduled cron jobs and must be managed via /cron/jobs`,
+        400,
+        ERROR_CODE.VALIDATION_ERROR,
+      );
+    }
+
     const defaultConfig = DEFAULT_SYSTEM_CONFIGS.find((item) => item.key === key);
 
     let record = existing;

@@ -50,7 +50,12 @@ export const userIdParamSchema = z.object({
 });
 
 export const createUserSchema = z.object({
-  email: z.string().min(1, "Email is required").email("Invalid email format"),
+  email: z
+    .string()
+    .trim()
+    .min(1, "Email is required")
+    .email("Invalid email format")
+    .transform((v) => v.toLowerCase()),
   password: z
     .string()
     .min(8, "Password must be at least 8 characters")
@@ -97,7 +102,12 @@ export const updateUserSchema = z
     fullName: z.string().trim().min(1).max(100).optional(),
     phoneNumber: z
       .string()
-      .regex(/^[0-9]{10,11}$/, "Invalid phone number format")
+      .trim()
+      .refine(
+        (val) => val === "" || /^[0-9]{10,11}$/.test(val),
+        "Invalid phone number format",
+      )
+      .nullable()
       .optional(),
     siteIds: z
       .array(z.string().uuid("ID công trường phải là UUID hợp lệ"))
