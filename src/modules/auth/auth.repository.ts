@@ -15,7 +15,10 @@ import { hashToken } from "../../common/helpers/crypto.helper";
 export class AuthRepository {
   findByEmail(email: string) {
     return prisma.user.findFirst({
-      where: { email, deletedAt: null },
+      where: {
+        email: { equals: email.trim(), mode: "insensitive" },
+        deletedAt: null,
+      },
       include: { role: true },
     });
   }
@@ -302,7 +305,7 @@ export class AuthRepository {
 
   async updateProfile(
     userId: string,
-    data: { fullName?: string; avatarUrl?: string; phoneNumber?: string | null },
+    data: { fullName?: string; avatarUrl?: string | null; phoneNumber?: string | null },
   ) {
     return prisma.user.update({
       where: { id: userId },
@@ -772,7 +775,15 @@ export class AuthRepository {
     });
   }
 
-  async deactivateUserAndRevokeSessions(userId: string, tokenId: string) {
+  /**
+   * Tự vô hiệu hóa tài khoản: Tombstone SEC-20 (giải phóng unique email/phone), thu hồi phiên
+   * và gỡ liên kết mạng xã hội để người dùng có thể đăng ký / đăng nhập Google lại từ đầu.
+   */
+  async deactivateUserAndRevokeSessions(
+    userId: string,
+    tokenId: string,
+    tombstone?: { email?: string | null; phoneNumber?: string | null },
+  ) {
     return prisma.$transaction([
       prisma.user.update({
         where: { id: userId },
@@ -780,9 +791,18 @@ export class AuthRepository {
           isActive: false,
           deletedAt: new Date(),
           deletedBy: userId,
+          email:
+            tombstone?.email !== undefined
+              ? tombstone.email
+              : `deleted_${Date.now()}_${userId}@tombstone.local`,
+          phoneNumber:
+            tombstone?.phoneNumber !== undefined ? tombstone.phoneNumber : null,
         },
       }),
       prisma.refreshToken.deleteMany({
+        where: { userId },
+      }),
+      prisma.userSocial.deleteMany({
         where: { userId },
       }),
       prisma.verificationToken.delete({

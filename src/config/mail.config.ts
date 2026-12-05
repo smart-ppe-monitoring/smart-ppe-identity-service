@@ -27,7 +27,7 @@ export const mailConfig = {
     return `${this.appUrl}/reset-password`;
   },
   get deactivationUrl(): string {
-    return `${this.appUrl}/deactivate`;
+    return `${this.appUrl}/verify-email/deactivate`;
   },
   get resendApiKey(): string {
     return process.env.RESEND_API_KEY || envConfig.mail.resendApiKey;

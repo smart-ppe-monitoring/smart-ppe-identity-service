@@ -730,7 +730,7 @@ describe("User Lifecycle & Security Hardening Test Suite", () => {
     });
 
     it("should allow updateProfile when avatarUrl points to the user's own R2 storage prefix", async () => {
-      const ownAvatarUrl = `https://pub-r2.smart-ppe.com/avatars/${regularUser.id}/avatar.png`;
+      const ownAvatarUrl = `https://pub-r2.smart-ppe.com/avatars/${regularUser.id}/1700000000001.png`;
 
       await authService.updateProfile(regularUser.id, {
         avatarUrl: ownAvatarUrl,
@@ -770,10 +770,10 @@ describe("User Lifecycle & Security Hardening Test Suite", () => {
     });
 
     it("should delete old avatar when old avatar legitimately belongs to the same user", async () => {
-      const oldKey = `avatars/${regularUser.id}/old-avatar.png`;
+      const oldKey = `avatars/${regularUser.id}/1700000000002.png`;
       regularUser.avatarUrl = `https://pub-r2.smart-ppe.com/${oldKey}`;
 
-      const newKey = `avatars/${regularUser.id}/new-avatar.png`;
+      const newKey = `avatars/${regularUser.id}/1700000000003.png`;
       await authService.confirmAvatarUpload(regularUser.id, {
         key: newKey,
       });

@@ -1,8 +1,16 @@
 import { z } from "zod";
 import { isPublicHttpUrl } from "../../common/helpers/url.helper";
 
+// Chuẩn hóa email (trim + chữ thường) đồng nhất với Google OAuth (google-auth.helper.ts)
+const emailSchema = z
+  .string()
+  .trim()
+  .min(1, "Email is required")
+  .email("Invalid email format")
+  .transform((value) => value.toLowerCase());
+
 export const loginSchema = z.object({
-  email: z.string().min(1, "Email is required").email("Invalid email format"),
+  email: emailSchema,
   password: z
     .string()
     .min(1, "Password is required")
@@ -22,7 +30,7 @@ export const revokeOtherSessionsSchema = z.object({
 });
 
 export const registerSchema = z.object({
-  email: z.string().min(1, "Email is required").email("Invalid email format"),
+  email: emailSchema,
   password: z
     .string()
     .min(8, "Password must be at least 8 characters")
@@ -89,7 +97,7 @@ export const updatePasswordSchema = z.object({
 });
 
 export const forgotPasswordSchema = z.object({
-  email: z.string().min(1, "Email is required").email("Invalid email format"),
+  email: emailSchema,
   turnstileToken: z.string().optional(),
 });
 
@@ -109,7 +117,7 @@ export const resetPasswordSchema = z.object({
 });
 
 export const resendVerificationSchema = z.object({
-  email: z.string().min(1, "Email is required").email("Invalid email format"),
+  email: emailSchema,
   turnstileToken: z.string().optional(),
 });
 

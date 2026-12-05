@@ -99,6 +99,7 @@ router.put(
 router.put(
   "/password",
   authMiddleware,
+  authRateLimitMiddleware,
   validate(updatePasswordSchema),
   controller.updatePassword,
 );

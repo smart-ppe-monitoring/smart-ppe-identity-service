@@ -51,7 +51,7 @@ export interface LoginResponseDto {
 
 export interface UpdateProfileDto {
   fullName?: string;
-  avatarUrl?: string;
+  avatarUrl?: string | null;
   phoneNumber?: string | null;
 }
 

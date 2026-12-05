@@ -135,6 +135,44 @@ export class AuthService {
     this.eventBus = eventBusService || eventBus;
   }
 
+  private getR2PublicBases(): string[] {
+    return [
+      (r2Config.publicBaseUrl || "").trim().replace(/\/+$/, ""),
+      typeof (this.r2Service as any)?.getPublicBaseUrl === "function"
+        ? (this.r2Service as any).getPublicBaseUrl().trim().replace(/\/+$/, "")
+        : "",
+    ].filter((b) => b.length > 0);
+  }
+
+  /**
+   * SEC-09: Trích key avatar thuộc sở hữu của user từ URL R2/MinIO của hệ thống.
+   * - `managed=false`: URL không thuộc bucket hệ thống (ảnh ngoài).
+   * - `managed=true, key=null`: URL thuộc bucket nhưng không hợp lệ (path traversal `..`, `%2e`, `%2f`, `\`,
+   *   sai định dạng hoặc không thuộc `avatars/${userId}/`).
+   */
+  private resolveOwnedAvatarKey(
+    url: string | null | undefined,
+    userId: string,
+  ): { managed: boolean; key: string | null } {
+    if (!url) return { managed: false, key: null };
+    const base = this.getR2PublicBases().find((b) => url.startsWith(`${b}/`));
+    if (!base) return { managed: false, key: null };
+
+    const key = url.slice(base.length + 1).split(/[?#]/)[0];
+    const isOwned =
+      !/\.\.|\\|%2e|%2f|%5c/i.test(key) &&
+      /^avatars\/[a-f0-9-]+\/\d+\.[a-z]+$/.test(key) &&
+      key.startsWith(`avatars/${userId}/`);
+    return { managed: true, key: isOwned ? key : null };
+  }
+
+  private deleteOwnedAvatar(url: string | null | undefined, userId: string): void {
+    const { key } = this.resolveOwnedAvatarKey(url, userId);
+    if (key) {
+      this.r2Service.deleteFile(key).catch(() => {});
+    }
+  }
+
   private assertAccountNotLocked(lockedUntil?: Date | null): void {
     if (lockedUntil && lockedUntil > new Date()) {
       const remainingMinutes = Math.max(
@@ -503,6 +541,7 @@ export class AuthService {
           ERROR_CODE.USER_INACTIVE,
         );
       }
+      this.assertAccountNotLocked(user.lockedUntil);
     } else {
       // 2. Nếu chưa liên kết qua UserSocial, kiểm tra theo email
       const existingUser = await this.repository.findByEmail(
@@ -516,6 +555,25 @@ export class AuthService {
             403,
             ERROR_CODE.USER_INACTIVE,
           );
+        }
+        this.assertAccountNotLocked(existingUser.lockedUntil);
+
+        // SF-7: Chống double-link — tài khoản đã liên kết một Google account khác thì không tự liên kết thêm
+        if (typeof this.repository.findUserSocialByProvider === "function") {
+          const linkedGoogle = await this.repository.findUserSocialByProvider(
+            existingUser.id,
+            AUTH_PROVIDER.GOOGLE,
+          );
+          if (
+            linkedGoogle &&
+            linkedGoogle.providerUserId !== googleProfile.providerUserId
+          ) {
+            throw new AppError(
+              "Email này đã được liên kết với một tài khoản Google khác",
+              409,
+              ERROR_CODE.DUPLICATE_ENTRY,
+            );
+          }
         }
 
         // Liên kết tài khoản Google với User hiện tại
@@ -647,7 +705,16 @@ export class AuthService {
       };
     }
 
-    // 5. Cấp phát phiên làm việc và tokens
+    // 5. Cấp phát phiên làm việc và tokens (reset bộ đếm đăng nhập sai sau khi xác thực Google thành công)
+    if (
+      (user.failedLoginAttempts > 0 || user.lockedUntil) &&
+      typeof this.repository.updateLockout === "function"
+    ) {
+      await this.repository.updateLockout(user.id, {
+        failedLoginAttempts: 0,
+        lockedUntil: null,
+      });
+    }
     const authResult = await this.issueAuthTokens(user, metadata);
 
     await this.repository.createAuditLog({
@@ -1153,6 +1220,11 @@ export class AuthService {
     }
 
     const updatePayload: UpdateProfileDto = { ...data };
+    // SF-4: Chuẩn hóa xóa avatar ("") thành null trong DB
+    const isClearingAvatar = data.avatarUrl === "";
+    if (isClearingAvatar) {
+      updatePayload.avatarUrl = null;
+    }
 
     if (data.phoneNumber !== undefined) {
       const normalizedPhone =
@@ -1175,30 +1247,24 @@ export class AuthService {
     // bắt buộc URL phải trỏ tới thư mục của chính user (avatars/${userId}/).
     // Tuyệt đối không cho phép gán avatarUrl trỏ tới tệp của người dùng khác.
     if (updatePayload.avatarUrl) {
-      const candidateBases = [
-        (r2Config.publicBaseUrl || "").trim().replace(/\/+$/, ""),
-        typeof (this.r2Service as any)?.getPublicBaseUrl === "function"
-          ? (this.r2Service as any).getPublicBaseUrl().trim().replace(/\/+$/, "")
-          : "",
-      ].filter((b) => b.length > 0);
-
-      const matchedBase = candidateBases.find((base) =>
-        updatePayload.avatarUrl!.startsWith(`${base}/`),
+      const { managed, key } = this.resolveOwnedAvatarKey(
+        updatePayload.avatarUrl,
+        userId,
       );
-      if (matchedBase) {
-        const key = updatePayload.avatarUrl.slice(matchedBase.length + 1);
-        const expectedPrefix = `avatars/${userId}/`;
-        if (!key.startsWith(expectedPrefix)) {
-          throw new AppError(
-            "Đường dẫn ảnh đại diện không hợp lệ (không thuộc sở hữu của tài khoản)",
-            403,
-            ERROR_CODE.FORBIDDEN,
-          );
-        }
+      if (managed && !key) {
+        throw new AppError(
+          "Đường dẫn ảnh đại diện không hợp lệ (không thuộc sở hữu của tài khoản)",
+          403,
+          ERROR_CODE.FORBIDDEN,
+        );
       }
     }
 
     await this.repository.updateProfile(userId, updatePayload);
+
+    if (isClearingAvatar) {
+      this.deleteOwnedAvatar(user.avatarUrl, userId);
+    }
 
     integrationService
       .dispatchDomainWebhookEvent(
@@ -1315,6 +1381,11 @@ export class AuthService {
       return;
     }
 
+    // SF-7: Tài khoản đã xác minh nhưng bị Admin khóa không được tự đặt lại mật khẩu (trả về trung lập)
+    if (!user.isActive && user.emailVerifiedAt) {
+      return;
+    }
+
     // LOW-03 Fix: Per-user cooldown 60 giây chống spam mailbox
     const recentToken =
       typeof this.repository.findRecentPasswordResetToken === "function"
@@ -1380,6 +1451,16 @@ export class AuthService {
         "Reset token has expired",
         400,
         ERROR_CODE.TOKEN_EXPIRED,
+      );
+    }
+
+    // SF-7: Chặn hoàn tất reset mật khẩu với tài khoản đã xác minh nhưng bị Admin khóa
+    if (!resetToken.user.isActive && resetToken.user.emailVerifiedAt) {
+      await this.repository.deletePasswordResetToken(resetToken.id);
+      throw new AppError(
+        "Tài khoản đã bị vô hiệu hóa. Vui lòng liên hệ quản trị viên",
+        403,
+        ERROR_CODE.USER_INACTIVE,
       );
     }
 
@@ -1586,22 +1667,8 @@ export class AuthService {
 
     const newAvatarUrl = this.r2Service.getPublicUrl(data.key);
 
-    // Lấy key cũ từ avatar_url hiện tại trước khi ghi đè
-    let oldKey: string | null = null;
-    if (user.avatarUrl) {
-      const candidateBases = [
-        (r2Config.publicBaseUrl || "").trim().replace(/\/+$/, ""),
-        typeof (this.r2Service as any)?.getPublicBaseUrl === "function"
-          ? (this.r2Service as any).getPublicBaseUrl().trim().replace(/\/+$/, "")
-          : "",
-      ].filter((b) => b.length > 0);
-      const matchedBase = candidateBases.find((base) =>
-        user.avatarUrl!.startsWith(`${base}/`),
-      );
-      if (matchedBase) {
-        oldKey = user.avatarUrl.slice(matchedBase.length + 1); // loại bỏ "base/"
-      }
-    }
+    // SEC-09: Chỉ lấy key cũ nếu hợp lệ và thuộc chính user (chặn avatarUrl bị đầu độc / path traversal)
+    const oldKey = this.resolveOwnedAvatarKey(user.avatarUrl, userId).key;
 
     // Cập nhật avatar_url vào DB
     await this.repository.updateProfile(userId, { avatarUrl: newAvatarUrl });
@@ -1619,7 +1686,7 @@ export class AuthService {
 
     // SEC-09 Fix: Chỉ xóa file cũ nếu file cũ thực sự thuộc về chính user này (khớp tiền tố avatars/${userId}/)
     // Chống IDOR Storage Deletion thông qua việc đầu độc user.avatarUrl trỏ tới file của người dùng khác trên R2
-    if (oldKey && oldKey !== data.key && oldKey.startsWith(expectedPrefix)) {
+    if (oldKey && oldKey !== data.key) {
       await this.r2Service.deleteFile(oldKey).catch(() => {
         // Không throw nếu xóa file cũ thất bại — không ảnh hưởng đến flow chính
       });
@@ -1664,18 +1731,9 @@ export class AuthService {
     }
 
     // Anti-lockout: Nếu user là ADMIN hoặc có quyền quản trị, kiểm tra xem có còn admin nào khác không
-    let isUserAdmin = user.role?.name === ROLES.ADMIN;
-    if (!isUserAdmin && user.roleId && isUuid(user.roleId)) {
-      const userRolePermissions =
-        await permissionCacheService.getRolePermissions(user.roleId);
-      isUserAdmin =
-        userRolePermissions.has(PERMISSIONS.USER_ROLE_ASSIGN) ||
-        userRolePermissions.has(PERMISSIONS.ROLE_PERMISSION_ASSIGN);
-    }
-
-    if (isUserAdmin) {
+    if (user.role?.name === ROLES.ADMIN) {
       const activeAdminCount = await this.repository.countActiveAdmins(
-        user.role?.name,
+        ROLES.ADMIN,
       );
       if (activeAdminCount <= 1) {
         throw new AppError(
@@ -1810,18 +1868,9 @@ export class AuthService {
     }
 
     // Anti-lockout lần 2 tại thời điểm confirm
-    let isRecordAdmin = record.user.role?.name === ROLES.ADMIN;
-    if (!isRecordAdmin && record.user.roleId && isUuid(record.user.roleId)) {
-      const recordRolePermissions =
-        await permissionCacheService.getRolePermissions(record.user.roleId);
-      isRecordAdmin =
-        recordRolePermissions.has(PERMISSIONS.USER_ROLE_ASSIGN) ||
-        recordRolePermissions.has(PERMISSIONS.ROLE_PERMISSION_ASSIGN);
-    }
-
-    if (isRecordAdmin) {
+    if (record.user.role?.name === ROLES.ADMIN) {
       const activeAdminCount = await this.repository.countActiveAdmins(
-        record.user.role?.name,
+        ROLES.ADMIN,
       );
       if (activeAdminCount <= 1) {
         throw new AppError(
@@ -1833,10 +1882,21 @@ export class AuthService {
     }
 
     // Vô hiệu hóa tài khoản, xóa toàn bộ session/refresh tokens và xóa token
+    // SEC-20: Tombstone email/phone (giải phóng unique constraint, cho phép tái đăng ký & giữ anti-enumeration),
+    // thu hồi toàn bộ phiên và gỡ liên kết mạng xã hội trong cùng transaction
     await this.repository.deactivateUserAndRevokeSessions(
       record.userId,
       record.id,
+      {
+        email: record.user.email
+          ? `deleted_${Date.now()}_${record.userId}@tombstone.local`
+          : null,
+        phoneNumber: null,
+      },
     );
+
+    // Dọn avatar R2 thuộc sở hữu của user (ngoài luồng chính)
+    this.deleteOwnedAvatar(record.user.avatarUrl, record.userId);
 
     // Xóa cache user để permission middleware lập tức chặn access token cũ
     permissionCacheService.invalidateUser(record.userId);

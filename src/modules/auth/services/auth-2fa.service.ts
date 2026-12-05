@@ -30,6 +30,7 @@ import {
   generateTotpSecret,
   generateOtpauthUri,
   verifyTotpCode,
+  findTotpCounter,
   generateBackupCodes,
 } from "../../../common/helpers/totp.helper";
 import {
@@ -131,6 +132,55 @@ async function tryConsumeTempToken(
 
 export function clearConsumedTempTokens(): void {
   consumedTempTokens.clear();
+  usedTotpCounters.clear();
+}
+
+// SF-8: Chống tái sử dụng cùng mã TOTP trong cửa sổ ±30s (RFC 6238 §5.2): chỉ chấp nhận counter > counter đã dùng
+const usedTotpCounters = new Map<string, { counter: number; expiresAt: number }>();
+const TOTP_REPLAY_TTL_MS = 90_000;
+const TOTP_REDIS_PREFIX = "auth:2fa:totp-last:";
+const CLAIM_TOTP_COUNTER_LUA =
+  "local v = redis.call('GET', KEYS[1]) " +
+  "if v and tonumber(v) >= tonumber(ARGV[1]) then return 0 end " +
+  "redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2]) return 1";
+
+async function claimTotpCounter(userId: string, counter: number): Promise<boolean> {
+  const redis = getSharedRateLimitRedisClient();
+  if (redis) {
+    try {
+      const ok = await redis.eval(
+        CLAIM_TOTP_COUNTER_LUA,
+        1,
+        `${TOTP_REDIS_PREFIX}${userId}`,
+        String(counter),
+        String(TOTP_REPLAY_TTL_MS),
+      );
+      return Number(ok) === 1;
+    } catch {
+      // Fallback to in-memory store if Redis errors
+    }
+  }
+
+  const now = Date.now();
+  for (const [key, entry] of usedTotpCounters.entries()) {
+    if (entry.expiresAt <= now) usedTotpCounters.delete(key);
+  }
+  const last = usedTotpCounters.get(userId);
+  if (last && last.counter >= counter) {
+    return false;
+  }
+  usedTotpCounters.set(userId, { counter, expiresAt: now + TOTP_REPLAY_TTL_MS });
+  return true;
+}
+
+/** Xác thực mã TOTP và đánh dấu time-step đã dùng (single-use). */
+async function verifyAndClaimTotp(
+  userId: string,
+  secret: string,
+  code: string,
+): Promise<boolean> {
+  const counter = findTotpCounter(secret, code);
+  return counter !== null && (await claimTotpCounter(userId, counter));
 }
 
 export class Auth2FAService {
@@ -359,10 +409,10 @@ export class Auth2FAService {
     const cleanCode = data.code.trim();
     let isCodeValid = false;
 
-    // 1. Thử xác thực như mã TOTP 6 số
+    // 1. Thử xác thực như mã TOTP 6 số (single-use trong cửa sổ thời gian)
     if (/^\d{6}$/.test(cleanCode)) {
       const decryptedSecret = decryptSecret(user.twoFactorSecret);
-      isCodeValid = verifyTotpCode(decryptedSecret, cleanCode);
+      isCodeValid = await verifyAndClaimTotp(user.id, decryptedSecret, cleanCode);
     }
 
     // 2. Nếu không khớp TOTP, thử kiểm tra Backup Code (xxxx-xxxx)
@@ -523,7 +573,7 @@ export class Auth2FAService {
       const accessToken = jwtKeyService.signAccessToken(tokenPayload);
 
       const refreshToken = jwt.sign(
-        { ...tokenPayload, jti: crypto.randomUUID() },
+        { ...tokenPayload, purpose: JWT_PURPOSE.REFRESH, jti: crypto.randomUUID() },
         jwtConfig.refreshSecret,
         { expiresIn: jwtConfig.refreshExpiresIn as jwt.SignOptions["expiresIn"] },
       );
@@ -638,7 +688,7 @@ export class Auth2FAService {
 
     if (/^\d{6}$/.test(cleanCode)) {
       const decryptedSecret = decryptSecret(user.twoFactorSecret);
-      isCodeValid = verifyTotpCode(decryptedSecret, cleanCode);
+      isCodeValid = await verifyAndClaimTotp(user.id, decryptedSecret, cleanCode);
     }
 
     if (
@@ -757,7 +807,7 @@ export class Auth2FAService {
     }
 
     const decryptedSecret = decryptSecret(user.twoFactorSecret);
-    const isCodeValid = verifyTotpCode(decryptedSecret, cleanCode);
+    const isCodeValid = await verifyAndClaimTotp(user.id, decryptedSecret, cleanCode);
 
     if (!isCodeValid) {
       throw new AppError(

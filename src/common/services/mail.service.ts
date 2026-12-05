@@ -89,7 +89,7 @@ export class MailService {
       !mailConfig.from.includes("resend.dev");
     const sender = isCustomDomain
       ? options.from || mailConfig.from
-      : "App Template <onboarding@resend.dev>";
+      : "Smart PPE Monitoring <onboarding@resend.dev>";
 
     const response = await fetch("https://api.resend.com/emails", {
       method: "POST",

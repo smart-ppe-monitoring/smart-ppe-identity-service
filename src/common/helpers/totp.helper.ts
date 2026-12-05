@@ -127,9 +127,23 @@ export function verifyTotpCode(
   timestamp: number = Date.now(),
   period = 30,
 ): boolean {
+  return findTotpCounter(secret, token, window, timestamp, period) !== null;
+}
+
+/**
+ * Trả về time-step counter (floor(t / period)) khớp với mã TOTP, hoặc `null` nếu không khớp.
+ * Dùng để chống tái sử dụng cùng một mã trong cửa sổ ±window (RFC 6238 §5.2).
+ */
+export function findTotpCounter(
+  secret: string,
+  token: string,
+  window = 1,
+  timestamp: number = Date.now(),
+  period = 30,
+): number | null {
   const cleanToken = token.trim();
   if (!/^\d{6}$/.test(cleanToken)) {
-    return false;
+    return null;
   }
 
   try {
@@ -144,14 +158,14 @@ export function verifyTotpCode(
         bufToken.length === bufExpected.length &&
         crypto.timingSafeEqual(bufToken, bufExpected)
       ) {
-        return true;
+        return Math.floor(stepTime / 1000 / period);
       }
     }
   } catch {
-    return false;
+    return null;
   }
 
-  return false;
+  return null;
 }
 
 /**
