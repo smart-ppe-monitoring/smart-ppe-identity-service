@@ -3,7 +3,12 @@ import { prisma } from "../../database/prisma.client";
 import { ROLES } from "../../common/constants/role.constant";
 import { PERMISSIONS } from "../../common/constants/permission.constant";
 import { SYSTEM_TARGET_ID } from "../../common/constants/audit-log.constant";
-import { UserQueryDto, UserSummaryDto, SiteStaffItemDto } from "./user.dto";
+import {
+  UserQueryDto,
+  UserSummaryDto,
+  SiteStaffItemDto,
+  InternalActiveRecipientIdsResponseDto,
+} from "./user.dto";
 import {
   calculatePaginationSkip,
   formatPaginationMeta,
@@ -878,6 +883,38 @@ export class UserRepository {
       fullName: u.fullName,
       role: u.role?.name || null,
     }));
+  }
+
+  /**
+   * Truy vấn danh sách UUID của toàn bộ người dùng đang hoạt động (isActive=true, deletedAt=null)
+   * theo phân trang cursor phục vụ lưu trữ thông báo broadcast (M2M nội bộ, không lộ PII).
+   */
+  async findActiveRecipientIdsBatch(params?: {
+    cursor?: string;
+    limit?: number;
+  }): Promise<InternalActiveRecipientIdsResponseDto> {
+    const take = Math.min(Math.max(params?.limit ?? 1000, 1), 1000);
+    const rows = await this.db.user.findMany({
+      where: {
+        isActive: true,
+        deletedAt: null,
+        ...(params?.cursor ? { id: { gt: params.cursor } } : {}),
+      },
+      select: { id: true },
+      orderBy: { id: "asc" },
+      take: take + 1,
+    });
+
+    const hasMore = rows.length > take;
+    const pageRows = hasMore ? rows.slice(0, take) : rows;
+    const nextCursor = hasMore
+      ? (pageRows[pageRows.length - 1]?.id ?? null)
+      : null;
+
+    return {
+      ids: pageRows.map((r) => r.id),
+      nextCursor,
+    };
   }
 
   /**

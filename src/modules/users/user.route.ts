@@ -17,6 +17,7 @@ import {
   userDeviceParamsSchema,
   adminResetPasswordSchema,
   internalIncidentRecipientsQuerySchema,
+  internalActiveRecipientIdsQuerySchema,
   siteStaffQuerySchema,
 } from "./user.validation";
 import { PERMISSIONS } from "../../common/constants/permission.constant";
@@ -57,6 +58,12 @@ router.get(
   requireInternalServiceToken,
   validate(internalIncidentRecipientsQuerySchema, "query"),
   controller.findIncidentNotificationRecipients,
+);
+router.get(
+  "/internal/active-recipient-ids",
+  requireInternalServiceToken,
+  validate(internalActiveRecipientIdsQuerySchema, "query"),
+  controller.findActiveRecipientIds,
 );
 router.get(
   "/:id",

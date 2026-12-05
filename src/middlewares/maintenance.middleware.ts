@@ -23,6 +23,7 @@ const DEFAULT_EXEMPT_PATHS: (string | RegExp)[] = [
   /^\/api\/docs/,
   /^\/api\/v1\/maintenance/,
   /^\/api\/v1\/auth\/(login|refresh|logout|me|sessions|2fa\/verify|google(\/url)?)(\/|\?|$)/,
+  /^\/api\/v1\/users\/internal\//,
   /^\/api\/v1\/system\/public/,
   /^(\/api\/v1)?\/(\.well-known\/)?security\.txt/,
   /^(\/api\/v1)?\/(\.well-known\/)?jwks\.json/,

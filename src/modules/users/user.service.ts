@@ -788,6 +788,13 @@ export class UserService {
   }
 
   /**
+   * Lấy danh sách UUID toàn bộ người dùng đang hoạt động theo lô cursor (M2M cho Notification broadcast).
+   */
+  async findActiveRecipientIds(params?: { cursor?: string; limit?: number }) {
+    return this.repository.findActiveRecipientIdsBatch(params);
+  }
+
+  /**
    * Lấy danh sách nhân sự vận hành an toàn của công trường phục vụ điều phối sự cố.
    * Áp dụng kiểm tra phạm vi công trường (Anti-BOLA) và kiểm tra quyền tối thiểu (Defense-in-Depth).
    */

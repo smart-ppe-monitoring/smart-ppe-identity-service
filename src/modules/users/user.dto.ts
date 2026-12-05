@@ -90,3 +90,13 @@ export interface SiteStaffItemDto {
   siteIds: string[];
   isActive: boolean;
 }
+
+export interface InternalActiveRecipientIdsQueryDto {
+  cursor?: string;
+  limit?: number;
+}
+
+export interface InternalActiveRecipientIdsResponseDto {
+  ids: string[];
+  nextCursor: string | null;
+}

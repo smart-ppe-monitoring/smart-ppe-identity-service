@@ -129,6 +129,20 @@ export const internalIncidentRecipientsQuerySchema = z.object({
   siteId: z.string().uuid("ID công trường siteId phải là UUID hợp lệ").optional(),
 });
 
+export const internalActiveRecipientIdsQuerySchema = z.object({
+  cursor: z.string().uuid("cursor phải là UUID hợp lệ").optional(),
+  limit: z
+    .preprocess(
+      (v) => (v === "" || v === undefined ? undefined : v),
+      z.coerce
+        .number()
+        .int("limit phải là số nguyên")
+        .min(1, "limit tối thiểu là 1")
+        .max(1000, "limit tối đa là 1000"),
+    )
+    .optional(),
+});
+
 export const siteStaffQuerySchema = z.object({
   siteId: z
     .string({ required_error: "ID công trường siteId là bắt buộc" })

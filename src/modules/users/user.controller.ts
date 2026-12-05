@@ -9,7 +9,7 @@ import {
 } from "./user.dto";
 
 export class UserController {
-  private readonly service = new UserService();
+  constructor(private readonly service: UserService = new UserService()) {}
 
   getSummary = async (_req: Request, res: Response, next: NextFunction) => {
     try {
@@ -253,6 +253,34 @@ export class UserController {
           ? req.query.siteId.trim()
           : undefined;
       const data = await this.service.findIncidentNotificationRecipients(siteId);
+      res.json({ success: true, data });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  findActiveRecipientIds = async (
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ) => {
+    try {
+      const cursor =
+        typeof req.query.cursor === "string" && req.query.cursor.trim()
+          ? req.query.cursor.trim()
+          : undefined;
+      const rawLimit = req.query.limit;
+      const parsedLimit =
+        typeof rawLimit === "number"
+          ? rawLimit
+          : typeof rawLimit === "string" && rawLimit.trim()
+            ? Number(rawLimit)
+            : undefined;
+      const limit =
+        typeof parsedLimit === "number" && Number.isFinite(parsedLimit)
+          ? parsedLimit
+          : undefined;
+      const data = await this.service.findActiveRecipientIds({ cursor, limit });
       res.json({ success: true, data });
     } catch (error) {
       next(error);
