@@ -42,6 +42,12 @@ export const DEFAULT_CRON_SCHEDULES: Record<
 
 export const DEFAULT_AUDIT_LOG_RETENTION_DAYS = 30;
 export const DEFAULT_UNCONFIRMED_UPLOAD_MAX_AGE_HOURS = 24;
+/**
+ * Giữ lại bản ghi outbox_events đã PUBLISHED tối thiểu 14 ngày để đảm bảo
+ * tác vụ weekly-summary-digest (thống kê 7 ngày gần nhất vào thứ Hai hàng tuần)
+ * không bị mất số liệu bởi cleanup-expired-tokens chạy hàng ngày lúc 04:00.
+ */
+export const DEFAULT_PUBLISHED_OUTBOX_RETENTION_DAYS = 14;
 
 export const CRON_CONFIG_KEY_PREFIX = "cron.job.";
 export const CRON_CONFIG_CATEGORY = "CRON";

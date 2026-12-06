@@ -3,11 +3,16 @@ import { EVENT_NAMES } from "../constants/event.constant";
 import { NOTIFICATION_CHANNEL } from "../constants/notification.constant";
 import { FEATURE_FLAGS } from "../constants/system-config.constant";
 import { MailService } from "../services/mail.service";
+import {
+  EmailTemplateService,
+  emailTemplateService,
+} from "../services/email-template.service";
 import { systemConfigService } from "../../modules/system-config/system-config.service";
 import {
   notificationRepository,
   NotificationRepository,
 } from "../repositories/notification.repository";
+import { escapeHtml } from "../helpers/template.helper";
 import { isUuid } from "../helpers/uuid.helper";
 import {
   UserRegisteredPayload,
@@ -15,6 +20,7 @@ import {
   PasswordResetRequestedPayload,
   NewDeviceDetectedPayload,
   DeactivationRequestedPayload,
+  NotificationDispatchRequestedPayload,
   EventEnvelope,
 } from "../types/event.type";
 
@@ -31,6 +37,10 @@ export class NotificationSubscriber {
     NotificationRepository,
     "findUserPreferenceForChannel"
   >;
+  private readonly templateService: Pick<
+    EmailTemplateService,
+    "renderAsync" | "baseLayout"
+  >;
 
   constructor(
     mailService?: MailService,
@@ -42,11 +52,13 @@ export class NotificationSubscriber {
       ): Promise<boolean>;
     },
     repository?: Pick<NotificationRepository, "findUserPreferenceForChannel">,
+    templateService?: Pick<EmailTemplateService, "renderAsync" | "baseLayout">,
   ) {
     this.mailService = mailService || new MailService();
     this.bus = bus || eventBus;
     this.configService = configService || systemConfigService;
     this.repository = repository || notificationRepository;
+    this.templateService = templateService || emailTemplateService;
   }
 
   public register(): void {
@@ -183,6 +195,112 @@ export class NotificationSubscriber {
             err?.message || err,
           );
           throw err; // Nack to trigger retry/DLQ
+        }
+      },
+    );
+
+    // 6. Consumer: notification.dispatch_requested (fallback cho chế độ non-standalone)
+    this.bus.subscribe(
+      EVENT_NAMES.NOTIFICATION_DISPATCH_REQUESTED,
+      async (envelope: EventEnvelope<NotificationDispatchRequestedPayload>) => {
+        const payload = envelope.payload;
+        if (!payload || typeof payload !== "object") {
+          return;
+        }
+
+        if (payload.channel !== NOTIFICATION_CHANNEL.EMAIL) {
+          return;
+        }
+
+        const notificationsEnabled =
+          await this.configService.isFeatureEnabled(
+            FEATURE_FLAGS.NOTIFICATIONS_ENABLED,
+            true,
+          );
+        if (!notificationsEnabled) {
+          return;
+        }
+
+        const toEmail =
+          typeof payload.toEmail === "string" ? payload.toEmail.trim() : "";
+        if (!toEmail || !/^[^\s@\r\n]+@[^\s@\r\n]+$/.test(toEmail)) {
+          return;
+        }
+
+        if (payload.userId && isUuid(payload.userId)) {
+          const emailPref =
+            await this.repository.findUserPreferenceForChannel(
+              payload.userId,
+              NOTIFICATION_CHANNEL.EMAIL,
+            );
+          if (emailPref && emailPref.enabled === false) {
+            return;
+          }
+        }
+
+        try {
+          const templateKey =
+            typeof payload.templateKey === "string" &&
+            payload.templateKey.trim().length > 0
+              ? payload.templateKey.trim()
+              : undefined;
+
+          const templateData: Record<string, unknown> = {
+            ...(payload.templateData || {}),
+            ...(payload.subject !== undefined
+              ? { subject: payload.subject }
+              : {}),
+            ...(payload.title !== undefined &&
+            payload.templateData?.["title"] === undefined
+              ? { title: payload.title }
+              : {}),
+            ...(payload.content !== undefined &&
+            payload.templateData?.["content"] === undefined
+              ? { content: payload.content }
+              : {}),
+          };
+
+          let subject =
+            (payload.subject || payload.title || "")
+              .replace(/[\r\n]+/g, " ")
+              .trim() || "Thông báo từ hệ thống";
+          let html = "";
+
+          if (templateKey) {
+            const rendered = await this.templateService.renderAsync(
+              templateKey,
+              templateData,
+            );
+            if (rendered?.subject) {
+              subject =
+                rendered.subject.replace(/[\r\n]+/g, " ").trim() || subject;
+            }
+            if (rendered?.html) {
+              html = rendered.html;
+            }
+          }
+
+          if (!html) {
+            const rawHtml =
+              typeof templateData["html"] === "string"
+                ? templateData["html"]
+                : "";
+            const rawContent = String(
+              templateData["content"] || payload.content || "",
+            );
+            const bodyHtml = rawHtml
+              ? rawHtml
+              : `<p>${escapeHtml(rawContent).replace(/\r?\n/g, "<br/>")}</p>`;
+            html = this.templateService.baseLayout(subject, bodyHtml);
+          }
+
+          await this.mailService.sendRaw(toEmail, subject, html);
+        } catch (err: any) {
+          console.error(
+            `[NotificationSubscriber] ❌ Failed to dispatch EMAIL notification:`,
+            err?.message || err,
+          );
+          throw err;
         }
       },
     );

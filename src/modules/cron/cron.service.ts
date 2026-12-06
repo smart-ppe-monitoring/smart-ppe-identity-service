@@ -14,6 +14,7 @@ import {
   DEFAULT_CRON_SCHEDULES,
   DEFAULT_AUDIT_LOG_RETENTION_DAYS,
   DEFAULT_UNCONFIRMED_UPLOAD_MAX_AGE_HOURS,
+  DEFAULT_PUBLISHED_OUTBOX_RETENTION_DAYS,
   buildCronFromSchedule,
   formatCronScheduleLabel,
   parseScheduleFromCron,
@@ -40,7 +41,10 @@ import {
   UpdateCronJobDto,
 } from "./cron.dto";
 import { CronQueueService, cronQueue } from "../../common/queues/cron.queue";
-import { outboxRepository } from "../../common/repositories/outbox.repository";
+import {
+  OutboxRepository,
+  outboxRepository,
+} from "../../common/repositories/outbox.repository";
 
 export class CronService {
   /**
@@ -73,6 +77,10 @@ export class CronService {
       typeof notificationDispatcher,
       "send"
     > = notificationDispatcher,
+    private readonly outboxRepo: Pick<
+      OutboxRepository,
+      "deletePublishedOlderThan"
+    > = outboxRepository,
   ) {}
 
   private sanitizeDefaultParams(
@@ -636,9 +644,13 @@ export class CronService {
     const now = new Date();
     const result = await this.repository.deleteExpiredTokens(now);
 
-    // Dọn dẹp các Outbox Events đã hoàn tất (PUBLISHED) cũ hơn 24 giờ
-    const outboxCutoff = new Date(Date.now() - 24 * 60 * 60 * 1000);
-    const outboxDeleted = await outboxRepository
+    // Dọn dẹp các Outbox Events đã hoàn tất (PUBLISHED) cũ hơn 14 ngày
+    // để bảo toàn đủ dữ liệu 7 ngày cho weekly-summary-digest
+    const outboxCutoff = new Date(
+      Date.now() -
+        DEFAULT_PUBLISHED_OUTBOX_RETENTION_DAYS * 24 * 60 * 60 * 1000,
+    );
+    const outboxDeleted = await this.outboxRepo
       .deletePublishedOlderThan(outboxCutoff)
       .catch((err: any) => {
         console.warn(

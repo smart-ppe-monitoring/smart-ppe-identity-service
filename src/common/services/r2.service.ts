@@ -22,6 +22,21 @@ export interface R2ServiceOptions {
   secretAccessKey?: string;
 }
 
+function isPlaceholderR2Value(val?: string): boolean {
+  if (!val) return true;
+  const trimmed = val.trim();
+  if (!trimmed) return true;
+  const lower = trimmed.toLowerCase();
+  return (
+    lower.includes("change_in_production") ||
+    lower.includes("change_me") ||
+    lower.startsWith("your_r2_") ||
+    lower.startsWith("your-r2-") ||
+    lower.startsWith("<your") ||
+    lower.includes("your-public-r2-url")
+  );
+}
+
 export class R2Service {
   private readonly client: S3Client;
   private readonly presignClient: S3Client;
@@ -31,18 +46,24 @@ export class R2Service {
   private readonly publicBaseUrlOverride: string;
 
   constructor(options: R2ServiceOptions = {}) {
-    const accountId = options.accountId ?? r2Config.accountId;
+    const rawExplicitEndpoint =
+      options.endpoint ?? process.env.S3_ENDPOINT ?? "";
+    const explicitEndpoint = isPlaceholderR2Value(rawExplicitEndpoint)
+      ? ""
+      : rawExplicitEndpoint.trim().replace(/\/+$/, "");
+
+    const rawAccountId = options.accountId ?? r2Config.accountId;
+    const accountId = isPlaceholderR2Value(rawAccountId)
+      ? ""
+      : rawAccountId.trim();
     const isR2Configured = Boolean(
-      options.endpoint === undefined &&
-        accountId &&
-        accountId.trim().length > 0 &&
-        !accountId.includes("change_in_production"),
+      !explicitEndpoint && accountId.length > 0,
     );
 
     const resolvedEndpoint = (
-      options.endpoint ??
+      explicitEndpoint ||
       (isR2Configured
-        ? `https://${accountId.trim()}.r2.cloudflarestorage.com`
+        ? `https://${accountId}.r2.cloudflarestorage.com`
         : envConfig.minio.endpoint || "http://localhost:9000")
     )
       .trim()
@@ -61,23 +82,39 @@ export class R2Service {
       options.forcePathStyle ??
       (isR2Configured ? false : envConfig.minio.forcePathStyle);
 
+    const r2AccessKey = isPlaceholderR2Value(r2Config.accessKeyId)
+      ? ""
+      : r2Config.accessKeyId.trim();
+    const r2SecretKey = isPlaceholderR2Value(r2Config.secretAccessKey)
+      ? ""
+      : r2Config.secretAccessKey.trim();
+    const r2Bucket = isPlaceholderR2Value(r2Config.bucketName)
+      ? ""
+      : r2Config.bucketName.trim();
+    const r2PublicBase = isPlaceholderR2Value(r2Config.publicBaseUrl)
+      ? ""
+      : r2Config.publicBaseUrl.trim();
+
     const accessKeyId =
       options.accessKeyId ??
-      (r2Config.accessKeyId || envConfig.minio.accessKeyId);
+      (isR2Configured
+        ? r2AccessKey || envConfig.minio.accessKeyId
+        : envConfig.minio.accessKeyId || r2AccessKey);
     const secretAccessKey =
       options.secretAccessKey ??
-      (r2Config.secretAccessKey || envConfig.minio.secretAccessKey);
+      (isR2Configured
+        ? r2SecretKey || envConfig.minio.secretAccessKey
+        : envConfig.minio.secretAccessKey || r2SecretKey);
 
     this.bucketName =
       options.bucketName ||
-      r2Config.bucketName ||
-      envConfig.minio.bucketEvidences;
+      (isR2Configured
+        ? r2Bucket || envConfig.minio.bucketEvidences
+        : envConfig.minio.bucketEvidences || r2Bucket);
     this.internalEndpoint = resolvedEndpoint;
     this.publicEndpoint = resolvedPublicEndpoint;
     this.publicBaseUrlOverride = (
-      options.publicBaseUrl ??
-      r2Config.publicBaseUrl ??
-      ""
+      options.publicBaseUrl ?? (isR2Configured ? r2PublicBase : "")
     )
       .trim()
       .replace(/\/+$/, "");

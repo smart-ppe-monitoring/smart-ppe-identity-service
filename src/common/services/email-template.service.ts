@@ -31,7 +31,10 @@ export class EmailTemplateService {
         const subject = renderTemplateString(
           dbTemplate.subjectTemplate || dbTemplate.name || "Thông báo từ hệ thống",
           data,
-        );
+          { escapeHtml: false },
+        )
+          .replace(/[\r\n]+/g, " ")
+          .trim();
         const bodyContent = renderTemplateString(dbTemplate.contentTemplate, data);
         const html = this.baseLayout(subject, bodyContent);
         return { subject, html };
@@ -77,9 +80,10 @@ export class EmailTemplateService {
   }
 
   baseLayout(title: string, bodyHtml: string): string {
+    const safeTitle = escapeHtml(title || "");
     return `
       <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #e0e0e0; border-radius: 8px; background-color: #ffffff;">
-        <h2 style="color: #4CAF50; text-align: center; margin-bottom: 24px;">${title}</h2>
+        <h2 style="color: #4CAF50; text-align: center; margin-bottom: 24px;">${safeTitle}</h2>
         ${bodyHtml}
         <hr style="border: none; border-top: 1px solid #e0e0e0; margin: 24px 0;" />
         <p style="color: #999; font-size: 12px; text-align: center;">
@@ -102,7 +106,7 @@ export class EmailTemplateService {
         <p>Chào ${safeName},</p>
         <p>Cảm ơn bạn đã đăng ký tài khoản. Vui lòng click vào nút bên dưới để xác thực email:</p>
         <div style="text-align: center; margin: 32px 0;">
-          <a href="${verificationUrl}"
+          <a href="${escapeHtml(verificationUrl)}"
              style="background-color: #4CAF50; color: white; padding: 14px 28px; text-decoration: none; border-radius: 5px; font-size: 16px; font-weight: bold;">
             Xác thực tài khoản
           </a>
@@ -128,7 +132,7 @@ export class EmailTemplateService {
         <p>Chào ${safeName},</p>
         <p>Chúng tôi nhận được yêu cầu đặt lại mật khẩu cho tài khoản của bạn.</p>
         <div style="text-align: center; margin: 32px 0;">
-          <a href="${resetUrl}"
+          <a href="${escapeHtml(resetUrl)}"
              style="background-color: #FF5722; color: white; padding: 14px 28px; text-decoration: none; border-radius: 5px; font-size: 16px; font-weight: bold;">
             Đặt lại mật khẩu
           </a>
@@ -168,9 +172,15 @@ export class EmailTemplateService {
   }
 
   private activitySummaryDigest(data: Record<string, unknown>): EmailTemplate {
-    const period = (data["period"] as string) || "Hàng ngày";
-    const startDate = (data["startDate"] as string) || "";
-    const endDate = (data["endDate"] as string) || "";
+    const rawPeriod = String((data["period"] as string) || "Hàng ngày");
+    const rawStartDate = String((data["startDate"] as string) || "");
+    const rawEndDate = String((data["endDate"] as string) || "");
+    const sanitizeHeader = (v: string) => v.replace(/[\r\n]+/g, " ").trim();
+    const safePeriodHeader = sanitizeHeader(rawPeriod);
+    const safeStartHeader = sanitizeHeader(rawStartDate);
+    const safeEndHeader = sanitizeHeader(rawEndDate);
+    const safeStartDateHtml = escapeHtml(rawStartDate);
+    const safeEndDateHtml = escapeHtml(rawEndDate);
     const newUsersCount = Number(data["newUsersCount"] || 0);
     const activeSessionsCount = Number(data["activeSessionsCount"] || 0);
     const notificationsSentCount = Number(data["notificationsSentCount"] || 0);
@@ -178,13 +188,13 @@ export class EmailTemplateService {
     const webhookDeliveriesCount = Number(data["webhookDeliveriesCount"] || 0);
     const auditLogsCount = Number(data["auditLogsCount"] || 0);
 
-    const subject = `[Báo cáo ${period}] Tổng kết hoạt động hệ thống (${startDate} - ${endDate})`;
+    const subject = `[Báo cáo ${safePeriodHeader}] Tổng kết hoạt động hệ thống (${safeStartHeader} - ${safeEndHeader})`;
 
     const html = this.baseLayout(
-      `📊 Báo cáo Tổng kết Hoạt động (${period})`,
+      `📊 Báo cáo Tổng kết Hoạt động (${safePeriodHeader})`,
       `
       <p style="color: #444; font-size: 14px;">Kính gửi Quản trị viên,</p>
-      <p style="color: #444; font-size: 14px;">Dưới đây là số liệu tổng hợp hoạt động của hệ thống trong khoảng thời gian từ <strong>${startDate}</strong> đến <strong>${endDate}</strong>:</p>
+      <p style="color: #444; font-size: 14px;">Dưới đây là số liệu tổng hợp hoạt động của hệ thống trong khoảng thời gian từ <strong>${safeStartDateHtml}</strong> đến <strong>${safeEndDateHtml}</strong>:</p>
       
       <table style="width: 100%; border-collapse: collapse; margin: 20px 0; background-color: #f9f9fb; border-radius: 6px; overflow: hidden;">
         <tr style="border-bottom: 1px solid #e5e7eb;">
@@ -225,3 +235,5 @@ export class EmailTemplateService {
     return { subject, html };
   }
 }
+
+export const emailTemplateService = new EmailTemplateService();
