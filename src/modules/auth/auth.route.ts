@@ -89,7 +89,12 @@ router.post(
   validate(refreshSchema),
   controller.refresh,
 );
-router.post("/logout", validate(logoutSchema), controller.logout);
+router.post(
+  "/logout",
+  populateRefreshToken,
+  validate(logoutSchema),
+  controller.logout,
+);
 router.put(
   "/profile",
   authMiddleware,

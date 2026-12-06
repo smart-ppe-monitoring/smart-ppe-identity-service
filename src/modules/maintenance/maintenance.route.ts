@@ -25,6 +25,10 @@ router.get(
     PERMISSIONS.MAINTENANCE_READ,
     PERMISSIONS.MAINTENANCE_MANAGE,
   ),
+  (_req, res, next) => {
+    res.setHeader("Deprecation", "true");
+    next();
+  },
   maintenanceController.getStatus,
 );
 

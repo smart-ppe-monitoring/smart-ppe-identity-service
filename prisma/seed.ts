@@ -507,7 +507,7 @@ async function main() {
     },
     {
       name: "MANAGER",
-      description: "Quản lý tài chính và người dùng",
+      description: "Quản lý vận hành và nhân sự",
       isSystem: true,
     },
     { name: "USER", description: "Người dùng thông thường", isSystem: true },
@@ -572,51 +572,73 @@ async function main() {
   const userPassword = await bcrypt.hash("User@123456", 10);
 
   // 4.1 PPE Standard Accounts (D08.pdf specifications)
+  const DEMO_PRIMARY_SITE_ID =
+    process.env.DEMO_SITE_ID || "01950000-0000-7000-8000-000000000001";
+
   const ppeUsers = [
     {
       email: "admin@ppe.local",
       password: adminPassword,
-      fullName: "Quản Trị Viên Hệ Thống",
+      fullName: "Quản trị viên hệ thống",
       role: "ADMIN",
+      defaultSiteIds: [] as string[],
     },
     {
       email: "manager@ppe.local",
       password: managerPassword,
-      fullName: "Nguyễn Văn Quản Lý (Safety Manager)",
+      fullName: "Nguyễn Văn Quản Lý",
       role: "SAFETY_MANAGER",
+      defaultSiteIds: [DEMO_PRIMARY_SITE_ID],
     },
     {
       email: "officer@ppe.local",
       password: officerPassword,
-      fullName: "Trần Thị An Toàn (Safety Officer)",
+      fullName: "Trần Thị An Toàn",
       role: "SAFETY_OFFICER",
+      defaultSiteIds: [DEMO_PRIMARY_SITE_ID],
     },
     {
       email: "user@ppe.local",
       password: userPassword,
-      fullName: "Nguyễn Văn Công Nhân (Site Worker)",
+      fullName: "Nguyễn Văn Công Nhân",
       role: "USER",
+      defaultSiteIds: [] as string[],
     },
   ];
 
   for (const u of ppeUsers) {
-    await prisma.user.upsert({
+    const existingUser = await prisma.user.findUnique({
       where: { email: u.email },
-      update: {
-        fullName: u.fullName,
-        roleId: roleMap[u.role],
-        // SEC-12 Fix: Tuyệt đối KHÔNG ghi đè password hoặc isActive nếu tài khoản đã tồn tại
-        // Tránh reset mật khẩu quản trị viên về mặc định (Admin@123456) hoặc tự ý kích hoạt lại tài khoản đã bị khóa
-      },
-      create: {
-        email: u.email,
-        password: u.password,
-        fullName: u.fullName,
-        roleId: roleMap[u.role],
-        isActive: true,
-        emailVerifiedAt: new Date(),
-      },
+      select: { id: true, siteIds: true },
     });
+
+    if (!existingUser) {
+      await prisma.user.create({
+        data: {
+          email: u.email,
+          password: u.password,
+          fullName: u.fullName,
+          roleId: roleMap[u.role],
+          siteIds: u.defaultSiteIds,
+          isActive: true,
+          emailVerifiedAt: new Date(),
+        },
+      });
+    } else {
+      await prisma.user.update({
+        where: { email: u.email },
+        data: {
+          fullName: u.fullName,
+          roleId: roleMap[u.role],
+          ...((existingUser.siteIds?.length ?? 0) === 0 &&
+          u.defaultSiteIds.length > 0
+            ? { siteIds: u.defaultSiteIds }
+            : {}),
+          // SEC-12 Fix: Tuyệt đối KHÔNG ghi đè password hoặc isActive nếu tài khoản đã tồn tại
+          // Tránh reset mật khẩu quản trị viên về mặc định (Admin@123456) hoặc tự ý kích hoạt lại tài khoản đã bị khóa
+        },
+      });
+    }
     console.log(`User ${u.email} upserted with role ${u.role}`);
   }
 
@@ -653,11 +675,26 @@ async function main() {
           isPublic: item.isPublic,
         },
       });
-    } else if (item.isPublic && !existingConfig.isPublic) {
-      await prisma.systemConfig.update({
-        where: { key: item.key },
-        data: { isPublic: true },
-      });
+    } else {
+      const isStaleBoilerplate =
+        (item.key === "app.name" &&
+          existingConfig.value === "Backend Template Platform") ||
+        (item.key === "app.support_email" &&
+          existingConfig.value === "support@example.com");
+
+      if (isStaleBoilerplate || (item.isPublic && !existingConfig.isPublic)) {
+        await prisma.systemConfig.update({
+          where: { key: item.key },
+          data: {
+            ...(isStaleBoilerplate
+              ? { value: item.value as unknown as Prisma.InputJsonValue }
+              : {}),
+            ...(item.isPublic && !existingConfig.isPublic
+              ? { isPublic: true }
+              : {}),
+          },
+        });
+      }
     }
   }
   console.log("Default system configurations & feature flags synced");
