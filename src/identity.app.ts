@@ -69,7 +69,20 @@ const corsOptions: cors.CorsOptions = {
   credentials: true,
 };
 app.use(cors(corsOptions));
-app.use(morgan(envConfig.nodeEnv === "production" ? "combined" : "dev"));
+morgan.token("sanitized-url", (req: express.Request) => {
+  const raw = req.originalUrl || req.url || "/";
+  return raw.replace(
+    /([?&](?:token|ticket|access_token)=)[^&]*/gi,
+    "$1[REDACTED]",
+  );
+});
+app.use(
+  morgan(
+    envConfig.nodeEnv === "production"
+      ? ':remote-addr - :remote-user [:date[clf]] ":method :sanitized-url HTTP/:http-version" :status :res[content-length] ":referrer" ":user-agent"'
+      : ":method :sanitized-url :status :response-time ms - :res[content-length]",
+  ),
+);
 app.use(express.json({ limit: "2mb" }));
 app.use(express.urlencoded({ extended: true, limit: "2mb" }));
 app.use(cookieParser());

@@ -24,6 +24,8 @@ model User {
   mustChangePassword   Boolean   @default(false) @map("must_change_password")
   deletedAt            DateTime? @map("deleted_at")
   deletedBy            String?   @map("deleted_by") @db.Uuid
+  archivedEmail        String?   @map("archived_email")
+  archivedPhoneNumber  String?   @map("archived_phone_number")
   roleId               String    @map("role_id") @db.Uuid
   siteIds              String[]  @default([]) @map("site_ids")
   createdAt            DateTime  @default(now()) @map("created_at")

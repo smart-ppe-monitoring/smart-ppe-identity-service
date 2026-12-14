@@ -78,19 +78,23 @@ export class PermissionCacheService {
         maxRetriesPerRequest: null,
         enableReadyCheck: false,
         lazyConnect: true,
-        retryStrategy: (times: number) => {
-          if (times > 2) {
-            this.isRedisAvailable = false;
-            return null;
-          }
-          return Math.min(times * 200, 500);
-        },
+        retryStrategy: (times: number) => Math.min(times * 500, 10000),
       };
 
       this.redisPublisher = new IORedis(redisOptions);
       this.redisSubscriber = new IORedis(redisOptions);
 
-      this.redisSubscriber.on("connect", () => {
+      this.redisPublisher.on("ready", () => {
+        this.isRedisAvailable = true;
+      });
+      this.redisPublisher.on("close", () => {
+        this.isRedisAvailable = false;
+      });
+      this.redisPublisher.on("end", () => {
+        this.isRedisAvailable = false;
+      });
+
+      this.redisSubscriber.on("ready", () => {
         this.isRedisAvailable = true;
         this.redisSubscriber?.subscribe(PERMISSION_PUBSUB_CHANNEL, (err) => {
           if (err) {
@@ -100,6 +104,12 @@ export class PermissionCacheService {
             );
           }
         });
+      });
+      this.redisSubscriber.on("close", () => {
+        this.isRedisAvailable = false;
+      });
+      this.redisSubscriber.on("end", () => {
+        this.isRedisAvailable = false;
       });
 
       this.redisSubscriber.on("message", (channel, message) => {

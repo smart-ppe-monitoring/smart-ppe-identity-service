@@ -94,51 +94,21 @@ async function resolveUserPermissions(req: Request): Promise<Set<string>> {
     try {
       userPermissions = await permissionCacheService.getRolePermissions(roleId);
     } catch {
-      // Resilient Fallback theo Role khi mất kết nối Identity DB
+      const reqMeta = req as {
+        verifiedTokenPermissions?: string[] | null;
+        verifiedTokenRoleId?: string;
+      };
       if (
-        req.user.role === ROLES.SAFETY_MANAGER ||
-        req.user.role === "SAFETY_MANAGER"
+        Array.isArray(reqMeta.verifiedTokenPermissions) &&
+        (!reqMeta.verifiedTokenRoleId || reqMeta.verifiedTokenRoleId === roleId)
       ) {
-        userPermissions = new Set([
-          PERMISSIONS.PPE_SITE_READ,
-          PERMISSIONS.PPE_SITE_MANAGE,
-          PERMISSIONS.PPE_ZONE_READ,
-          PERMISSIONS.PPE_ZONE_MANAGE,
-          PERMISSIONS.PPE_CAMERA_READ,
-          PERMISSIONS.PPE_CAMERA_MANAGE,
-          PERMISSIONS.PPE_SAFETY_CONFIG_READ,
-          PERMISSIONS.PPE_SAFETY_CONFIG_MANAGE,
-          PERMISSIONS.PPE_INCIDENT_READ,
-          PERMISSIONS.PPE_INCIDENT_MANAGE,
-          PERMISSIONS.PPE_REPORTING_READ,
-          PERMISSIONS.PPE_REPORTING_EXPORT,
-          PERMISSIONS.NOTIFICATION_READ,
-          PERMISSIONS.NOTIFICATION_CREATE,
-          PERMISSIONS.FILE_READ,
-          PERMISSIONS.FILE_UPLOAD,
-          PERMISSIONS.FILE_MANAGE,
-        ]);
-      } else if (
-        req.user.role === ROLES.SAFETY_OFFICER ||
-        req.user.role === "SAFETY_OFFICER"
-      ) {
-        userPermissions = new Set([
-          PERMISSIONS.PPE_SITE_READ,
-          PERMISSIONS.PPE_ZONE_READ,
-          PERMISSIONS.PPE_CAMERA_READ,
-          PERMISSIONS.PPE_SAFETY_CONFIG_READ,
-          PERMISSIONS.PPE_INCIDENT_READ,
-          PERMISSIONS.PPE_INCIDENT_MANAGE,
-          PERMISSIONS.PPE_REPORTING_READ,
-          PERMISSIONS.NOTIFICATION_READ,
-          PERMISSIONS.FILE_READ,
-          PERMISSIONS.FILE_UPLOAD,
-        ]);
+        userPermissions = new Set(reqMeta.verifiedTokenPermissions);
       } else {
-        userPermissions = new Set([
-          PERMISSIONS.NOTIFICATION_READ,
-          PERMISSIONS.FILE_READ,
-        ]);
+        throw new AppError(
+          "Hệ thống phân quyền tạm thời không khả dụng",
+          503,
+          ERROR_CODE.SERVICE_UNAVAILABLE,
+        );
       }
     }
   }

@@ -40,10 +40,7 @@ export class JwtKeyService {
    * Khởi tạo hoặc nạp cặp khóa RSA từ cấu hình môi trường / file hoặc tự động sinh.
    */
   public initKeys(): void {
-    this.algorithm =
-      jwtConfig.algorithm === JWT_ALGORITHM.HS256
-        ? JWT_ALGORITHM.HS256
-        : JWT_ALGORITHM.RS256;
+    this.algorithm = JWT_ALGORITHM.RS256;
     this.keyId = jwtConfig.keyId || JWKS_CONSTANTS.DEFAULT_KEY_ID;
     this.cachedJwk = null;
 
@@ -236,25 +233,15 @@ export class JwtKeyService {
   }
 
   /**
-   * Ký Access Token bằng thuật toán cấu hình (mặc định RS256 với RSA Private Key)
+   * Ký Access Token bằng RS256 với RSA Private Key
    */
   public signAccessToken(
     payload: string | Buffer | object,
     options?: jwt.SignOptions,
   ): string {
-    if (this.algorithm === JWT_ALGORITHM.RS256) {
-      return jwt.sign(payload, this.privateKeyPem, {
-        algorithm: JWT_ALGORITHM.RS256,
-        keyid: this.keyId,
-        expiresIn: (options?.expiresIn ||
-          jwtConfig.accessExpiresIn) as jwt.SignOptions["expiresIn"],
-        ...options,
-      });
-    }
-
-    // Fallback sang HS256 nếu cấu hình chỉ định
-    return jwt.sign(payload, jwtConfig.accessSecret, {
-      algorithm: JWT_ALGORITHM.HS256,
+    return jwt.sign(payload, this.privateKeyPem, {
+      algorithm: JWT_ALGORITHM.RS256,
+      keyid: this.keyId,
       expiresIn: (options?.expiresIn ||
         jwtConfig.accessExpiresIn) as jwt.SignOptions["expiresIn"],
       ...options,
@@ -262,7 +249,7 @@ export class JwtKeyService {
   }
 
   /**
-   * Xác thực Access Token linh hoạt theo thuật toán được cấu hình (mặc định ghim chặt RS256)
+   * Xác thực Access Token theo RS256 (chống Algorithm Confusion)
    */
   public verifyAccessToken<T = unknown>(
     token: string,
@@ -275,43 +262,18 @@ export class JwtKeyService {
 
     const alg = decoded.header.alg;
 
-    // Pinning: Nếu hệ thống cấu hình RS256, từ chối mọi token không phải RS256 (chống Algorithm Confusion)
-    if (this.algorithm === JWT_ALGORITHM.RS256) {
-      if (alg !== JWT_ALGORITHM.RS256) {
-        throw new AppError(
-          `Thuật toán ký token '${alg}' không được hỗ trợ. Hệ thống yêu cầu ${JWT_ALGORITHM.RS256}`,
-          401,
-          ERROR_CODE.TOKEN_INVALID,
-        );
-      }
-
-      return jwt.verify(token, this.publicKeyPem, {
-        algorithms: [JWT_ALGORITHM.RS256],
-        ...options,
-      }) as T;
+    if (alg !== JWT_ALGORITHM.RS256) {
+      throw new AppError(
+        `Thuật toán ký token '${alg}' không được hỗ trợ. Hệ thống yêu cầu ${JWT_ALGORITHM.RS256}`,
+        401,
+        ERROR_CODE.TOKEN_INVALID,
+      );
     }
 
-    // Chỉ cho phép HS256 nếu hệ thống được chỉ định rõ ràng cấu hình hoạt động ở chế độ HS256
-    if (this.algorithm === JWT_ALGORITHM.HS256) {
-      if (alg !== JWT_ALGORITHM.HS256) {
-        throw new AppError(
-          `Thuật toán ký token '${alg}' không được hỗ trợ. Hệ thống yêu cầu ${JWT_ALGORITHM.HS256}`,
-          401,
-          ERROR_CODE.TOKEN_INVALID,
-        );
-      }
-
-      return jwt.verify(token, jwtConfig.accessSecret, {
-        algorithms: [JWT_ALGORITHM.HS256],
-        ...options,
-      }) as T;
-    }
-
-    throw new AppError(
-      `Thuật toán ký token '${alg}' không được hỗ trợ`,
-      401,
-      ERROR_CODE.TOKEN_INVALID,
-    );
+    return jwt.verify(token, this.publicKeyPem, {
+      algorithms: [JWT_ALGORITHM.RS256],
+      ...options,
+    }) as T;
   }
 
   /**

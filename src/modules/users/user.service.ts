@@ -33,6 +33,8 @@ import { WEBHOOK_EVENTS } from "../../common/constants/integration.constant";
 import { R2Service } from "../../common/services/r2.service";
 import { envConfig } from "../../config/env.config";
 import { integrationService } from "../integration/integration.service";
+import { tokenRevocationService } from "../../common/services/token-revocation.service";
+import { siteServiceClient, SiteServiceClient } from "../../clients/site.client";
 
 const SITE_STAFF_ALLOWED_PERMISSIONS: readonly string[] = [
   PERMISSIONS.PPE_INCIDENT_MANAGE,
@@ -59,15 +61,54 @@ export class UserService {
   private readonly repository: UserRepository;
   private readonly eventBus: EventBusService;
   private readonly r2Service: R2Service;
+  private readonly siteClient: SiteServiceClient;
 
   constructor(
     repository?: UserRepository,
     eventBusService?: EventBusService,
     r2Service?: R2Service,
+    siteClient?: SiteServiceClient,
   ) {
     this.repository = repository || new UserRepository();
     this.eventBus = eventBusService || eventBus;
     this.r2Service = r2Service || new R2Service();
+    this.siteClient = siteClient || siteServiceClient;
+  }
+
+  private async safeAuditLog(data: {
+    actorId?: string;
+    action: string;
+    targetType: string;
+    targetId?: string;
+    details?: Record<string, unknown> | null;
+    ipAddress?: string;
+    userAgent?: string;
+  }) {
+    if (typeof (this.repository as any)?.createAuditLog === "function") {
+      await this.repository.createAuditLog(data);
+    }
+  }
+
+  private generateStrongTemporaryPassword(length = 16): string {
+    const upper = "ABCDEFGHJKLMNPQRSTUVWXYZ";
+    const lower = "abcdefghijkmnopqrstuvwxyz";
+    const digits = "23456789";
+    const specials = "!@#$%^&*()-_=+";
+    const all = upper + lower + digits + specials;
+    const chars = [
+      upper[crypto.randomInt(upper.length)],
+      lower[crypto.randomInt(lower.length)],
+      digits[crypto.randomInt(digits.length)],
+      specials[crypto.randomInt(specials.length)],
+    ];
+    while (chars.length < length) {
+      chars.push(all[crypto.randomInt(all.length)]);
+    }
+    for (let i = chars.length - 1; i > 0; i--) {
+      const j = crypto.randomInt(i + 1);
+      [chars[i], chars[j]] = [chars[j], chars[i]];
+    }
+    return chars.join("");
   }
 
   /**
@@ -117,7 +158,9 @@ export class UserService {
             byRole: {},
           };
         }
-        return this.repository.getSummary(allowedSiteIds);
+        return this.repository.getSummary(allowedSiteIds, {
+          excludeRoles: [ROLES.ADMIN],
+        });
       }
     }
     return this.repository.getSummary();
@@ -257,7 +300,11 @@ export class UserService {
           meta: formatPaginationMeta(safePage, safeLimit, 0),
         };
       }
-      scopedQuery = { ...query, allowedSiteIds };
+      scopedQuery = {
+        ...query,
+        allowedSiteIds,
+        excludeRoles: [ROLES.ADMIN],
+      };
     }
 
     let result: { data: any[]; meta: any };
@@ -270,16 +317,20 @@ export class UserService {
       result = await this.repository.findAll(scopedQuery);
     }
 
-    // SEC-23 & BOLA: Lọc bỏ metadata nhạy cảm & đảm bảo chỉ trả về user cùng công trường cho non-admin
+    // SEC-23 & BOLA: Lọc bỏ metadata nhạy cảm, ẩn ADMIN & đảm bảo chỉ trả về user cùng công trường cho non-admin
     if (!isAdmin && Array.isArray(result.data)) {
-      const scopedData =
-        currentUser && allowedSiteIds.length > 0
-          ? result.data.filter(
-              (u: any) =>
-                Array.isArray(u.siteIds) &&
-                u.siteIds.some((s: string) => allowedSiteIds.includes(s)),
-            )
-          : result.data;
+      const scopedData = result.data.filter((u: any) => {
+        if (currentUser && u?.role?.name === ROLES.ADMIN) {
+          return false;
+        }
+        if (currentUser && allowedSiteIds.length > 0) {
+          return (
+            Array.isArray(u.siteIds) &&
+            u.siteIds.some((s: string) => allowedSiteIds.includes(s))
+          );
+        }
+        return true;
+      });
 
       result = {
         ...result,
@@ -314,10 +365,13 @@ export class UserService {
       throw new AppError("User not found", 404, ERROR_CODE.NOT_FOUND);
     }
 
-    // SEC-23 & BOLA: Lọc bỏ metadata nhạy cảm & kiểm tra phạm vi siteIds nếu người gọi không phải Admin
+    // SEC-23 & BOLA: Ẩn tài khoản ADMIN, lọc bỏ metadata nhạy cảm & kiểm tra phạm vi siteIds nếu người gọi không phải Admin
     if (currentUser) {
       const isAdmin = await this.isAdministrativeUser(currentUser);
       if (!isAdmin) {
+        if (user.role?.name === ROLES.ADMIN && currentUser.id !== id) {
+          throw new AppError("User not found", 404, ERROR_CODE.NOT_FOUND);
+        }
         if (currentUser.id !== id) {
           const allowedSiteIds = this.resolveAllowedSiteIds(currentUser);
           const targetSiteIds = Array.isArray((user as any).siteIds)
@@ -351,6 +405,7 @@ export class UserService {
     data: CreateUserDto,
     actorId?: string,
     currentUser?: ActorUserContext,
+    metadata?: { ipAddress?: string; userAgent?: string },
   ) {
     const normalizedEmail = data.email.trim().toLowerCase();
     const existing = await this.repository.findByEmail(normalizedEmail);
@@ -376,23 +431,58 @@ export class UserService {
       role: targetRole,
     });
 
-    // Vertical hierarchy check: Only administrative users can create other administrative users
-    if (isTargetAdmin) {
-      if (!actorId && !currentUser) {
+    const actor =
+      currentUser ?? (actorId ? await this.findById(actorId) : undefined);
+    const isActorAdmin = actor ? await this.isAdministrativeUser(actor) : false;
+
+    // Vertical hierarchy & subset validation: Non-admin actors cannot assign ADMIN or roles beyond their own permissions
+    if (isTargetAdmin && !isActorAdmin) {
+      throw new AppError(
+        "Bạn không có quyền khởi tạo tài khoản Quản trị viên (Admin)",
+        403,
+        ERROR_CODE.FORBIDDEN,
+      );
+    }
+
+    if (actor && !isActorAdmin) {
+      const targetPermissions = await permissionCacheService
+        .getRolePermissions(data.roleId)
+        .catch(() => new Set<string>());
+
+      if (
+        targetPermissions.has(PERMISSIONS.USER_ROLE_ASSIGN) ||
+        targetPermissions.has(PERMISSIONS.ROLE_PERMISSION_ASSIGN)
+      ) {
         throw new AppError(
-          "Bạn không có quyền khởi tạo tài khoản Quản trị viên (Admin)",
+          "Chỉ Quản trị viên (Admin) mới có quyền khởi tạo tài khoản có đặc quyền phân vai trò hoặc phân quyền",
           403,
           ERROR_CODE.FORBIDDEN,
         );
       }
-      const actor = currentUser ?? (await this.findById(actorId!));
-      const isActorAdmin = await this.isAdministrativeUser(actor);
-      if (!isActorAdmin) {
-        throw new AppError(
-          "Bạn không có quyền khởi tạo tài khoản Quản trị viên (Admin)",
-          403,
-          ERROR_CODE.FORBIDDEN,
+
+      if (targetPermissions.size > 0) {
+        const actorPermissions = actor.roleId
+          ? await permissionCacheService
+              .getRolePermissions(actor.roleId)
+              .catch(() => new Set<string>())
+          : new Set<string>();
+        const actorExtraPerms = Array.isArray((actor as any).permissions)
+          ? ((actor as any).permissions as string[])
+          : [];
+        for (const p of actorExtraPerms) {
+          actorPermissions.add(p);
+        }
+
+        const unauthorized = Array.from(targetPermissions).filter(
+          (perm) => !actorPermissions.has(perm),
         );
+        if (unauthorized.length > 0) {
+          throw new AppError(
+            "Bạn không thể tạo tài khoản với vai trò chứa quyền vượt quá quyền hiện có của bạn",
+            403,
+            ERROR_CODE.FORBIDDEN,
+          );
+        }
       }
     }
 
@@ -401,7 +491,6 @@ export class UserService {
       : [];
 
     if (currentUser) {
-      const isActorAdmin = await this.isAdministrativeUser(currentUser);
       if (!isActorAdmin) {
         const allowedSiteIds = this.resolveAllowedSiteIds(currentUser);
         if (allowedSiteIds.length === 0) {
@@ -428,8 +517,6 @@ export class UserService {
         }
       }
     } else if (data.siteIds !== undefined && actorId) {
-      const actor = await this.findById(actorId);
-      const isActorAdmin = await this.isAdministrativeUser(actor);
       if (!isActorAdmin) {
         const allowedSiteIds = this.resolveAllowedSiteIds(actor);
         if (
@@ -446,9 +533,13 @@ export class UserService {
       }
     }
 
+    if (effectiveSiteIds.length > 0) {
+      await this.siteClient.assertSitesExist(effectiveSiteIds);
+    }
+
     const passwordHash = await bcrypt.hash(data.password, 10);
 
-    return this.repository.create({
+    const createdUser = await this.repository.create({
       email: normalizedEmail,
       passwordHash,
       roleId: data.roleId,
@@ -459,6 +550,22 @@ export class UserService {
       emailVerifiedAt: new Date(),
       mustChangePassword: data.mustChangePassword ?? true,
     });
+
+    await this.safeAuditLog({
+      actorId: actorId ?? currentUser?.id,
+      action: AUDIT_ACTION.CREATE_USER,
+      targetType: AUDIT_TARGET_TYPE.USER,
+      targetId: createdUser.id,
+      details: {
+        email: createdUser.email,
+        roleId: data.roleId,
+        siteIds: effectiveSiteIds,
+      },
+      ipAddress: metadata?.ipAddress,
+      userAgent: metadata?.userAgent,
+    });
+
+    return createdUser;
   }
 
   async update(
@@ -466,8 +573,17 @@ export class UserService {
     data: UpdateUserDto,
     actorId?: string,
     currentUser?: ActorUserContext,
+    metadata?: { ipAddress?: string; userAgent?: string },
   ) {
     const existing = await this.findById(id, currentUser);
+
+    if (data.isActive === false && actorId && actorId === id) {
+      throw new AppError(
+        "Không thể tự vô hiệu hóa tài khoản của chính mình",
+        400,
+        ERROR_CODE.VALIDATION_ERROR,
+      );
+    }
 
     const isTargetAdmin = await this.isAdministrativeUser(existing);
 
@@ -549,12 +665,49 @@ export class UserService {
       updatePayload.phoneNumber =
         data.phoneNumber === "" ? null : data.phoneNumber;
     }
-    if (data.siteIds !== undefined)
+    if (data.siteIds !== undefined) {
       updatePayload.siteIds = Array.from(new Set(data.siteIds));
+      if (updatePayload.siteIds.length > 0) {
+        await this.siteClient.assertSitesExist(updatePayload.siteIds);
+      }
+    }
 
-    const updatedUser = await this.repository.update(id, updatePayload);
+    const isDeactivating =
+      data.isActive === false && Boolean(existing.isActive);
+    const prevSiteIds = Array.isArray(existing.siteIds) ? existing.siteIds : [];
+    const removedAnySite =
+      updatePayload.siteIds !== undefined &&
+      prevSiteIds.some(
+        (sid: string) => !updatePayload.siteIds!.includes(sid),
+      );
+
+    const updatedUser = await (this.repository as any).update(
+      id,
+      updatePayload,
+      {
+        revokeSessions: isDeactivating,
+        preventLastAdminDeactivation:
+          isDeactivating && existing.role?.name === ROLES.ADMIN,
+      },
+    );
 
     permissionCacheService.invalidateUser(id);
+
+    if (isDeactivating || removedAnySite) {
+      await tokenRevocationService.revokeUserAccess(id, {
+        revokeSessions: false,
+      });
+    }
+
+    await this.safeAuditLog({
+      actorId: actorId ?? currentUser?.id,
+      action: AUDIT_ACTION.UPDATE_USER,
+      targetType: AUDIT_TARGET_TYPE.USER,
+      targetId: id,
+      details: { updatedFields: Object.keys(updatePayload) },
+      ipAddress: metadata?.ipAddress,
+      userAgent: metadata?.userAgent,
+    });
 
     integrationService
       .dispatchDomainWebhookEvent(
@@ -582,7 +735,12 @@ export class UserService {
     return updatedUser;
   }
 
-  async assignSites(id: string, siteIds: string[], actorId?: string) {
+  async assignSites(
+    id: string,
+    siteIds: string[],
+    actorId?: string,
+    metadata?: { ipAddress?: string; userAgent?: string },
+  ) {
     const existing = await this.findById(id);
 
     // Chặn non-admin phân công hoặc thay đổi phạm vi công trường
@@ -599,8 +757,34 @@ export class UserService {
     }
 
     const uniqueSiteIds = Array.from(new Set(siteIds));
+    if (uniqueSiteIds.length > 0) {
+      await this.siteClient.assertSitesExist(uniqueSiteIds);
+    }
+
+    const prevSiteIds = Array.isArray(existing.siteIds) ? existing.siteIds : [];
+    const removedAnySite = prevSiteIds.some(
+      (sid: string) => !uniqueSiteIds.includes(sid),
+    );
+
     const updated = await this.repository.assignSites(id, uniqueSiteIds);
     permissionCacheService.invalidateUser(id);
+
+    if (removedAnySite) {
+      await tokenRevocationService.revokeUserAccess(id, {
+        revokeSessions: false,
+      });
+    }
+
+    await this.safeAuditLog({
+      actorId,
+      action: AUDIT_ACTION.ASSIGN_USER_SITES,
+      targetType: AUDIT_TARGET_TYPE.USER,
+      targetId: id,
+      details: { previousSiteIds: prevSiteIds, siteIds: uniqueSiteIds },
+      ipAddress: metadata?.ipAddress,
+      userAgent: metadata?.userAgent,
+    });
+
     return updated;
   }
 
@@ -654,11 +838,35 @@ export class UserService {
       ? `deleted_${now}_${id}@tombstone.local`
       : undefined;
 
-    const result = await this.repository.softDelete(id, adminId, {
-      email: tombstoneEmail,
-      phoneNumber: null,
-    });
+    let outboxCreatedInTx = false;
+    const result = await this.repository.softDelete(
+      id,
+      adminId,
+      {
+        email: tombstoneEmail,
+        phoneNumber: null,
+        archivedEmail: userToDelete.email ?? null,
+        archivedPhoneNumber: userToDelete.phoneNumber ?? null,
+      },
+      async (tx, deletedRow) => {
+        if (typeof this.eventBus?.publish === "function") {
+          await this.eventBus.publish(
+            EVENT_NAMES.USER_SOFT_DELETED,
+            {
+              userId: id,
+              deletedBy: adminId || null,
+              deletedAt: deletedRow?.deletedAt || new Date(),
+            },
+            { tx, aggregateId: id },
+          );
+          outboxCreatedInTx = true;
+        }
+      },
+    );
     permissionCacheService.invalidateUser(id);
+    await tokenRevocationService.revokeUserAccess(id, {
+      revokeSessions: false,
+    });
 
     // Dọn dẹp avatar R2 của người dùng bị xóa mềm (chặn path traversal & URL ngoài bucket)
     if (userToDelete.avatarUrl) {
@@ -672,7 +880,7 @@ export class UserService {
       }
     }
 
-    await this.repository.createAuditLog({
+    await this.safeAuditLog({
       actorId: adminId,
       action: AUDIT_ACTION.DELETE_USER,
       targetType: AUDIT_TARGET_TYPE.USER,
@@ -685,19 +893,27 @@ export class UserService {
     const [deletedUser] = result;
     const deletedAt = deletedUser?.deletedAt || new Date();
 
-    // Event-Driven Backbone: Publish user.soft_deleted event
-    await this.eventBus
-      .publish(EVENT_NAMES.USER_SOFT_DELETED, {
-        userId: id,
-        deletedBy: adminId || null,
-        deletedAt,
-      })
-      .catch((err) => {
-        console.warn(
-          "[UserService] Failed to publish user.soft_deleted event:",
-          err?.message || err,
-        );
+    if (!outboxCreatedInTx && typeof this.eventBus?.publish === "function") {
+      await this.eventBus
+        .publish(EVENT_NAMES.USER_SOFT_DELETED, {
+          userId: id,
+          deletedBy: adminId || null,
+          deletedAt,
+        })
+        .catch((err) => {
+          console.warn(
+            "[UserService] Failed to publish user.soft_deleted event:",
+            err?.message || err,
+          );
+        });
+    } else if (
+      process.env.NODE_ENV !== "test" &&
+      typeof this.eventBus?.relayPendingOutboxEvents === "function"
+    ) {
+      setImmediate(() => {
+        this.eventBus.relayPendingOutboxEvents(10).catch(() => {});
       });
+    }
 
     return result;
   }
@@ -708,7 +924,7 @@ export class UserService {
     metadata?: { ipAddress?: string; userAgent?: string },
     currentUser?: ActorUserContext,
   ) {
-    const userToRestore = await this.repository.findWithDeleted(id);
+    const userToRestore = (await this.repository.findWithDeleted(id)) as any;
 
     if (userToRestore) {
       await this.assertSharedSiteAccess(userToRestore, currentUser);
@@ -736,15 +952,35 @@ export class UserService {
       }
     }
 
+    const restoreOptions: {
+      emailVerifiedAt?: Date;
+      email?: string | null;
+      phoneNumber?: string | null;
+      clearArchived?: boolean;
+    } = {};
+    if (userToRestore.emailVerifiedAt === null) {
+      restoreOptions.emailVerifiedAt = new Date();
+    }
+    if (
+      userToRestore.archivedEmail !== undefined ||
+      userToRestore.archivedPhoneNumber !== undefined
+    ) {
+      if (userToRestore.archivedEmail) {
+        restoreOptions.email = userToRestore.archivedEmail;
+      }
+      if (userToRestore.archivedPhoneNumber) {
+        restoreOptions.phoneNumber = userToRestore.archivedPhoneNumber;
+      }
+      restoreOptions.clearArchived = true;
+    }
+
     const restored = await this.repository.restore(
       id,
-      userToRestore.emailVerifiedAt === null
-        ? { emailVerifiedAt: new Date() }
-        : undefined,
+      Object.keys(restoreOptions).length > 0 ? restoreOptions : undefined,
     );
     permissionCacheService.invalidateUser(id);
 
-    await this.repository.createAuditLog({
+    await this.safeAuditLog({
       actorId: adminId,
       action: AUDIT_ACTION.RESTORE_USER,
       targetType: AUDIT_TARGET_TYPE.USER,
@@ -781,7 +1017,7 @@ export class UserService {
     }
 
     const passwordToSet =
-      data.newPassword || `Tmp@${crypto.randomBytes(4).toString("hex")}!9`;
+      data.newPassword || this.generateStrongTemporaryPassword(16);
 
     const passwordHash = await bcrypt.hash(passwordToSet, 10);
     const mustChangePassword = data.mustChangePassword ?? true;
@@ -793,8 +1029,11 @@ export class UserService {
     );
 
     permissionCacheService.invalidateUser(id);
+    await tokenRevocationService.revokeUserAccess(id, {
+      revokeSessions: false,
+    });
 
-    await this.repository.createAuditLog({
+    await this.safeAuditLog({
       actorId: adminId,
       action: AUDIT_ACTION.ADMIN_RESET_PASSWORD,
       targetType: AUDIT_TARGET_TYPE.USER,
@@ -813,6 +1052,16 @@ export class UserService {
   // ────── Session Management ──────
 
   async getUserSessions(userId: string, currentUser?: ActorUserContext) {
+    if (currentUser) {
+      const isActorAdmin = await this.isAdministrativeUser(currentUser);
+      if (!isActorAdmin) {
+        throw new AppError(
+          "Chỉ Quản trị viên (Admin) mới có quyền xem phiên đăng nhập của người dùng",
+          403,
+          ERROR_CODE.FORBIDDEN,
+        );
+      }
+    }
     await this.findById(userId, currentUser);
     const sessions = await this.repository.findSessionsByUserId(userId);
     return sessions.map((s) => ({
@@ -901,6 +1150,16 @@ export class UserService {
   // ────── Device Management ──────
 
   async getUserDevices(userId: string, currentUser?: ActorUserContext) {
+    if (currentUser) {
+      const isActorAdmin = await this.isAdministrativeUser(currentUser);
+      if (!isActorAdmin) {
+        throw new AppError(
+          "Chỉ Quản trị viên (Admin) mới có quyền xem thiết bị đăng nhập của người dùng",
+          403,
+          ERROR_CODE.FORBIDDEN,
+        );
+      }
+    }
     await this.findById(userId, currentUser);
     const devices = await this.repository.findDevicesByUserId(userId);
     return devices.map((d) => ({
@@ -910,6 +1169,18 @@ export class UserService {
       lastLoginAt: d.lastLoginAt,
       createdAt: d.createdAt,
     }));
+  }
+
+  async unassignSiteFromAllUsers(siteId: string): Promise<{ updatedCount: number }> {
+    const affectedUserIds =
+      await this.repository.unassignSiteFromAllUsers(siteId);
+    for (const uid of affectedUserIds) {
+      permissionCacheService.invalidateUser(uid);
+      await tokenRevocationService.revokeUserAccess(uid, {
+        revokeSessions: false,
+      });
+    }
+    return { updatedCount: affectedUserIds.length };
   }
 
   async deleteUserDevice(
@@ -1030,10 +1301,10 @@ export class UserService {
 
     const canViewStaffPii =
       isAdmin ||
-      !Array.isArray(caller.permissions) ||
-      caller.permissions.some((perm) =>
-        SITE_STAFF_PII_PERMISSIONS.includes(perm),
-      );
+      (Array.isArray(caller.permissions) &&
+        caller.permissions.some((perm) =>
+          SITE_STAFF_PII_PERMISSIONS.includes(perm),
+        ));
     if (canViewStaffPii) {
       return staff;
     }

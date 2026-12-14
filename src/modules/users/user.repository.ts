@@ -1,5 +1,10 @@
 import { Prisma } from "@prisma/client";
-import { prisma } from "../../database/prisma.client";
+import {
+  prisma,
+  DEFAULT_TRANSACTION_OPTIONS,
+} from "../../database/prisma.client";
+import { AppError } from "../../common/errors/app-error";
+import { ERROR_CODE } from "../../common/errors/error-code";
 import { ROLES } from "../../common/constants/role.constant";
 import { PERMISSIONS } from "../../common/constants/permission.constant";
 import { SYSTEM_TARGET_ID } from "../../common/constants/audit-log.constant";
@@ -38,6 +43,12 @@ const userSelect = {
   },
   createdAt: true,
   updatedAt: true,
+} satisfies Prisma.UserSelect;
+
+const userRestoreSelect = {
+  ...userSelect,
+  archivedEmail: true,
+  archivedPhoneNumber: true,
 } satisfies Prisma.UserSelect;
 
 // MED-02 Fix: userSummarySelect không bao gồm metadata khóa tài khoản (failedLoginAttempts, lockedUntil)
@@ -159,6 +170,9 @@ export class UserRepository {
     if (roleName) {
       conditions.push({ role: { name: roleName } });
     }
+    if (Array.isArray(query?.excludeRoles) && query.excludeRoles.length > 0) {
+      conditions.push({ role: { name: { notIn: query.excludeRoles } } });
+    }
     if (siteId) {
       conditions.push({ siteIds: { has: siteId } });
     }
@@ -272,6 +286,12 @@ export class UserRepository {
       whereConditions.push(Prisma.sql`r.name = ${query.roleName}`);
     }
 
+    if (Array.isArray(query.excludeRoles) && query.excludeRoles.length > 0) {
+      whereConditions.push(
+        Prisma.sql`r.name NOT IN (${Prisma.join(query.excludeRoles)})`,
+      );
+    }
+
     if (query.siteId) {
       whereConditions.push(
         Prisma.sql`u.site_ids @> ARRAY[${query.siteId}]::text[]`,
@@ -311,80 +331,99 @@ export class UserRepository {
 
     const whereClause = Prisma.sql`WHERE ${Prisma.join(whereConditions, " AND ")}`;
 
-    const [rawUsers, countResult] = await this.db.$transaction([
-      this.db.$queryRaw<
-        Array<{
-          id: string;
-          email: string | null;
-          full_name: string | null;
-          avatar_url: string | null;
-          phone_number: string | null;
-          role_id: string;
-          role_name: string;
-          site_ids: string[] | null;
-          is_active: boolean;
-          two_factor_enabled: boolean;
-          must_change_password: boolean;
-          failed_login_attempts: number;
-          locked_until: Date | null;
-          deleted_at: Date | null;
-          created_at: Date;
-          updated_at: Date;
-          rank: number;
-        }>
-      >`
-        SELECT
-          u.id, u.email, u.full_name, u.avatar_url, u.phone_number,
-          u.role_id, r.name as role_name, u.site_ids, u.is_active, u.two_factor_enabled,
-          u.must_change_password, u.failed_login_attempts, u.locked_until,
-          u.deleted_at, u.created_at, u.updated_at,
-          ts_rank(to_tsvector('simple', coalesce(u.full_name, '') || ' ' || coalesce(u.email, '') || ' ' || coalesce(u.phone_number, '')), to_tsquery('simple', ${tsQuery})) as rank
-        FROM users u
-        LEFT JOIN roles r ON u.role_id = r.id
-        ${whereClause}
-        ORDER BY rank DESC, u.created_at DESC
-        OFFSET ${skip}
-        LIMIT ${take}
-      `,
-      this.db.$queryRaw<Array<{ count: bigint }>>`
-        SELECT COUNT(*)::bigint as count
-        FROM users u
-        LEFT JOIN roles r ON u.role_id = r.id
-        ${whereClause}
-      `,
-    ]);
+    try {
+      const [rawUsers, countResult] = await this.db.$transaction([
+        this.db.$queryRaw<
+          Array<{
+            id: string;
+            email: string | null;
+            full_name: string | null;
+            avatar_url: string | null;
+            phone_number: string | null;
+            role_id: string;
+            role_name: string;
+            site_ids: string[] | null;
+            is_active: boolean;
+            two_factor_enabled: boolean;
+            must_change_password: boolean;
+            failed_login_attempts: number;
+            locked_until: Date | null;
+            deleted_at: Date | null;
+            created_at: Date;
+            updated_at: Date;
+            rank: number;
+          }>
+        >`
+          SELECT
+            u.id, u.email, u.full_name, u.avatar_url, u.phone_number,
+            u.role_id, r.name as role_name, u.site_ids, u.is_active, u.two_factor_enabled,
+            u.must_change_password, u.failed_login_attempts, u.locked_until,
+            u.deleted_at, u.created_at, u.updated_at,
+            ts_rank(to_tsvector('simple', coalesce(u.full_name, '') || ' ' || coalesce(u.email, '') || ' ' || coalesce(u.phone_number, '')), to_tsquery('simple', ${tsQuery})) as rank
+          FROM users u
+          LEFT JOIN roles r ON u.role_id = r.id
+          ${whereClause}
+          ORDER BY rank DESC, u.created_at DESC
+          OFFSET ${skip}
+          LIMIT ${take}
+        `,
+        this.db.$queryRaw<Array<{ count: bigint }>>`
+          SELECT COUNT(*)::bigint as count
+          FROM users u
+          LEFT JOIN roles r ON u.role_id = r.id
+          ${whereClause}
+        `,
+      ]);
 
-    const total = Number(countResult[0]?.count ?? 0);
-    const data = rawUsers.map((u) => ({
-      id: u.id,
-      email: u.email,
-      fullName: u.full_name,
-      avatarUrl: u.avatar_url,
-      phoneNumber: u.phone_number,
-      roleId: u.role_id,
-      role: { id: u.role_id, name: u.role_name },
-      siteIds: Array.isArray(u.site_ids) ? u.site_ids : [],
-      isActive: u.is_active,
-      twoFactorEnabled: u.two_factor_enabled,
-      mustChangePassword: u.must_change_password,
-      failedLoginAttempts: u.failed_login_attempts,
-      lockedUntil: u.locked_until,
-      deletedAt: u.deleted_at,
-      createdAt: u.created_at,
-      updatedAt: u.updated_at,
-    }));
+      const total = Number(countResult[0]?.count ?? 0);
+      const data = rawUsers.map((u) => ({
+        id: u.id,
+        email: u.email,
+        fullName: u.full_name,
+        avatarUrl: u.avatar_url,
+        phoneNumber: u.phone_number,
+        roleId: u.role_id,
+        role: { id: u.role_id, name: u.role_name },
+        siteIds: Array.isArray(u.site_ids) ? u.site_ids : [],
+        isActive: u.is_active,
+        twoFactorEnabled: u.two_factor_enabled,
+        mustChangePassword: u.must_change_password,
+        failedLoginAttempts: u.failed_login_attempts,
+        lockedUntil: u.locked_until,
+        deletedAt: u.deleted_at,
+        createdAt: u.created_at,
+        updatedAt: u.updated_at,
+      }));
 
-    return {
-      data,
-      meta: formatPaginationMeta(safePage, safeLimit, total),
-    };
+      return {
+        data,
+        meta: formatPaginationMeta(safePage, safeLimit, total),
+      };
+    } catch (err: any) {
+      console.warn(
+        "[UserRepository] searchFts error, falling back to findAll:",
+        err?.message || err,
+      );
+      return this.findAll(query);
+    }
   }
 
   /**
    * Tổng hợp số liệu KPI người dùng chưa bị xóa mềm trực tiếp trên database.
    * Khi truyền `allowedSiteIds` (non-admin), chỉ đếm người dùng có giao với ít nhất 1 công trường được phân công.
    */
-  async getSummary(allowedSiteIds?: string[]): Promise<UserSummaryDto> {
+  async getSummary(
+    allowedSiteIds?: string[],
+    options?: { excludeRoles?: string[] },
+  ): Promise<UserSummaryDto> {
+    const excludeRoles = Array.isArray(options?.excludeRoles)
+      ? options!.excludeRoles.filter(Boolean)
+      : [];
+    const excludeRoleSql =
+      excludeRoles.length > 0
+        ? Prisma.sql`AND r.name NOT IN (${Prisma.join(excludeRoles)})`
+        : Prisma.empty;
+
     if (Array.isArray(allowedSiteIds)) {
       const normalizedSiteIds = Array.from(
         new Set(allowedSiteIds.map((id) => id.trim()).filter(Boolean)),
@@ -400,7 +439,6 @@ export class UserRepository {
       }
 
       const now = new Date();
-      const siteScopeFilter = Prisma.sql`AND coalesce(site_ids, ARRAY[]::text[]) && ARRAY[${Prisma.join(normalizedSiteIds)}]::text[]`;
       const joinedSiteScopeFilter = Prisma.sql`AND coalesce(u.site_ids, ARRAY[]::text[]) && ARRAY[${Prisma.join(normalizedSiteIds)}]::text[]`;
 
       const [kpiRows, roleRows] = await this.db.$transaction([
@@ -414,12 +452,14 @@ export class UserRepository {
         >`
           SELECT
             COUNT(*)::bigint AS total,
-            COUNT(*) FILTER (WHERE is_active = true AND (locked_until IS NULL OR locked_until <= (${now}::timestamptz AT TIME ZONE 'UTC')))::bigint AS active,
-            COUNT(*) FILTER (WHERE two_factor_enabled = true)::bigint AS two_factor,
-            COUNT(*) FILTER (WHERE is_active = false OR (locked_until IS NOT NULL AND locked_until > (${now}::timestamptz AT TIME ZONE 'UTC')))::bigint AS locked
-          FROM users
-          WHERE deleted_at IS NULL
-          ${siteScopeFilter}
+            COUNT(*) FILTER (WHERE u.is_active = true AND (u.locked_until IS NULL OR u.locked_until <= (${now}::timestamptz AT TIME ZONE 'UTC')))::bigint AS active,
+            COUNT(*) FILTER (WHERE u.two_factor_enabled = true)::bigint AS two_factor,
+            COUNT(*) FILTER (WHERE u.is_active = false OR (u.locked_until IS NOT NULL AND u.locked_until > (${now}::timestamptz AT TIME ZONE 'UTC')))::bigint AS locked
+          FROM users u
+          INNER JOIN roles r ON u.role_id = r.id
+          WHERE u.deleted_at IS NULL
+          ${joinedSiteScopeFilter}
+          ${excludeRoleSql}
         `,
         this.db.$queryRaw<
           Array<{
@@ -434,6 +474,7 @@ export class UserRepository {
           INNER JOIN roles r ON u.role_id = r.id
           WHERE u.deleted_at IS NULL
           ${joinedSiteScopeFilter}
+          ${excludeRoleSql}
           GROUP BY r.name
         `,
       ]);
@@ -468,11 +509,13 @@ export class UserRepository {
       >`
         SELECT
           COUNT(*)::bigint AS total,
-          COUNT(*) FILTER (WHERE is_active = true AND (locked_until IS NULL OR locked_until <= (${now}::timestamptz AT TIME ZONE 'UTC')))::bigint AS active,
-          COUNT(*) FILTER (WHERE two_factor_enabled = true)::bigint AS two_factor,
-          COUNT(*) FILTER (WHERE is_active = false OR (locked_until IS NOT NULL AND locked_until > (${now}::timestamptz AT TIME ZONE 'UTC')))::bigint AS locked
-        FROM users
-        WHERE deleted_at IS NULL
+          COUNT(*) FILTER (WHERE u.is_active = true AND (u.locked_until IS NULL OR u.locked_until <= (${now}::timestamptz AT TIME ZONE 'UTC')))::bigint AS active,
+          COUNT(*) FILTER (WHERE u.two_factor_enabled = true)::bigint AS two_factor,
+          COUNT(*) FILTER (WHERE u.is_active = false OR (u.locked_until IS NOT NULL AND u.locked_until > (${now}::timestamptz AT TIME ZONE 'UTC')))::bigint AS locked
+        FROM users u
+        INNER JOIN roles r ON u.role_id = r.id
+        WHERE u.deleted_at IS NULL
+        ${excludeRoleSql}
       `,
       this.db.$queryRaw<
         Array<{
@@ -486,6 +529,7 @@ export class UserRepository {
         FROM users u
         INNER JOIN roles r ON u.role_id = r.id
         WHERE u.deleted_at IS NULL
+        ${excludeRoleSql}
         GROUP BY r.name
       `,
     ]);
@@ -546,6 +590,7 @@ export class UserRepository {
         id: true,
         email: true,
         roleId: true,
+        siteIds: true,
         isActive: true,
         deletedAt: true,
         role: { select: { id: true, name: true } },
@@ -557,7 +602,7 @@ export class UserRepository {
     return prisma.user.update({
       where: { id: userId },
       data: { roleId },
-      include: { role: true },
+      select: userSelect,
     });
   }
 
@@ -629,23 +674,86 @@ export class UserRepository {
   findWithDeleted(id: string) {
     return prisma.user.findUnique({
       where: { id },
-      select: userSelect,
+      select: userRestoreSelect,
     });
   }
 
-  restore(id: string, options?: { emailVerifiedAt?: Date }) {
-    return prisma.user.update({
-      where: { id },
-      data: {
-        deletedAt: null,
-        deletedBy: null,
-        isActive: true,
-        ...(options?.emailVerifiedAt
-          ? { emailVerifiedAt: options.emailVerifiedAt }
-          : {}),
-      },
-      select: userSelect,
-    });
+  async restore(
+    id: string,
+    options?: {
+      emailVerifiedAt?: Date;
+      email?: string | null;
+      phoneNumber?: string | null;
+      clearArchived?: boolean;
+    },
+  ) {
+    try {
+      return await this.db.$transaction(async (tx) => {
+        if (options?.email) {
+          const emailConflict = await tx.user.findFirst({
+            where: {
+              id: { not: id },
+              email: { equals: options.email, mode: "insensitive" },
+            },
+            select: { id: true },
+          });
+          if (emailConflict) {
+            throw new AppError(
+              "Email gốc của tài khoản đã được người dùng khác sử dụng, không thể khôi phục",
+              409,
+              ERROR_CODE.DUPLICATE_ENTRY,
+            );
+          }
+        }
+
+        if (options?.phoneNumber) {
+          const phoneConflict = await tx.user.findFirst({
+            where: {
+              id: { not: id },
+              phoneNumber: options.phoneNumber,
+            },
+            select: { id: true },
+          });
+          if (phoneConflict) {
+            throw new AppError(
+              "Số điện thoại gốc của tài khoản đã được người dùng khác sử dụng, không thể khôi phục",
+              409,
+              ERROR_CODE.DUPLICATE_ENTRY,
+            );
+          }
+        }
+
+        return tx.user.update({
+          where: { id },
+          data: {
+            deletedAt: null,
+            deletedBy: null,
+            isActive: true,
+            ...(options?.email !== undefined ? { email: options.email } : {}),
+            ...(options?.phoneNumber !== undefined
+              ? { phoneNumber: options.phoneNumber }
+              : {}),
+            ...(options?.clearArchived
+              ? { archivedEmail: null, archivedPhoneNumber: null }
+              : {}),
+            ...(options?.emailVerifiedAt
+              ? { emailVerifiedAt: options.emailVerifiedAt }
+              : {}),
+          },
+          select: userSelect,
+        });
+      }, DEFAULT_TRANSACTION_OPTIONS);
+    } catch (err: any) {
+      if (err instanceof AppError) throw err;
+      if (err?.code === "P2002") {
+        throw new AppError(
+          "Thông tin liên hệ gốc của tài khoản đã bị trùng lặp, không thể khôi phục",
+          409,
+          ERROR_CODE.DUPLICATE_ENTRY,
+        );
+      }
+      throw err;
+    }
   }
 
   async adminResetPassword(
@@ -671,7 +779,7 @@ export class UserRepository {
     return user;
   }
 
-  update(
+  async update(
     id: string,
     data: {
       isActive?: boolean;
@@ -680,12 +788,43 @@ export class UserRepository {
       phoneNumber?: string | null;
       siteIds?: string[];
     },
+    options?: {
+      revokeSessions?: boolean;
+      preventLastAdminDeactivation?: boolean;
+    },
   ) {
-    return prisma.user.update({
-      where: { id },
-      data,
-      select: userSelect,
-    });
+    return this.db.$transaction(async (tx) => {
+      if (options?.preventLastAdminDeactivation && data.isActive === false) {
+        const activeAdmins = await tx.user.count({
+          where: {
+            deletedAt: null,
+            isActive: true,
+            role: { name: ROLES.ADMIN },
+          },
+        });
+        if (activeAdmins <= 1) {
+          throw new AppError(
+            "Không thể vô hiệu hóa Quản trị viên (Admin) duy nhất trong hệ thống",
+            400,
+            ERROR_CODE.VALIDATION_ERROR,
+          );
+        }
+      }
+
+      const updated = await tx.user.update({
+        where: { id },
+        data,
+        select: userSelect,
+      });
+
+      if (options?.revokeSessions) {
+        await tx.refreshToken.deleteMany({
+          where: { userId: id },
+        });
+      }
+
+      return updated;
+    }, DEFAULT_TRANSACTION_OPTIONS);
   }
 
   assignSites(id: string, siteIds: string[]) {
@@ -729,7 +868,16 @@ export class UserRepository {
   async softDelete(
     id: string,
     adminId: string,
-    tombstone?: { email?: string; phoneNumber?: string | null },
+    tombstone?: {
+      email?: string;
+      phoneNumber?: string | null;
+      archivedEmail?: string | null;
+      archivedPhoneNumber?: string | null;
+    },
+    onAfterDelete?: (
+      tx: Prisma.TransactionClient,
+      deletedUser: { id: string; deletedAt: Date | null },
+    ) => Promise<void>,
   ) {
     const data: Prisma.UserUpdateInput = {
       deletedAt: new Date(),
@@ -741,17 +889,39 @@ export class UserRepository {
           : `deleted_${Date.now()}_${id}@tombstone.local`,
       phoneNumber:
         tombstone?.phoneNumber !== undefined ? tombstone.phoneNumber : null,
+      ...(tombstone?.archivedEmail !== undefined
+        ? { archivedEmail: tombstone.archivedEmail }
+        : {}),
+      ...(tombstone?.archivedPhoneNumber !== undefined
+        ? { archivedPhoneNumber: tombstone.archivedPhoneNumber }
+        : {}),
     };
 
-    return prisma.$transaction([
-      prisma.user.update({
+    return this.db.$transaction(async (tx) => {
+      const updatedUser = await tx.user.update({
         where: { id },
         data,
-      }),
-      prisma.refreshToken.deleteMany({
+        select: userSelect,
+      });
+      const deletedTokens = await tx.refreshToken.deleteMany({
         where: { userId: id },
-      }),
-    ]);
+      });
+      if (onAfterDelete) {
+        await onAfterDelete(tx, updatedUser);
+      }
+      return [updatedUser, deletedTokens] as const;
+    }, DEFAULT_TRANSACTION_OPTIONS);
+  }
+
+  async unassignSiteFromAllUsers(siteId: string): Promise<string[]> {
+    const rows = await this.db.$queryRaw<Array<{ id: string }>>`
+      UPDATE users
+      SET site_ids = array_remove(site_ids, ${siteId}::text),
+          updated_at = NOW()
+      WHERE site_ids @> ARRAY[${siteId}::text]::text[]
+      RETURNING id
+    `;
+    return rows.map((r) => r.id);
   }
 
   // ────── Session Management ──────

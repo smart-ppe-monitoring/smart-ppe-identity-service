@@ -6,9 +6,9 @@ export const findAllUserSchema = z.object({
     .trim()
     .max(100, "Từ khóa tìm kiếm tối đa 100 ký tự")
     .optional(),
-  email: z.string().optional(),
-  fullName: z.string().optional(),
-  roleName: z.string().optional(),
+  email: z.string().trim().max(150, "Email tối đa 150 ký tự").optional(),
+  fullName: z.string().trim().max(100, "Họ tên tối đa 100 ký tự").optional(),
+  roleName: z.string().trim().max(50, "Tên vai trò tối đa 50 ký tự").optional(),
   siteId: z
     .string()
     .uuid("ID công trường siteId phải là UUID hợp lệ")
@@ -84,7 +84,7 @@ export const adminResetPasswordSchema = z.object({
   newPassword: z
     .string()
     .min(8, "Password must be at least 8 characters")
-    .max(100, "Password must not exceed 100 characters")
+    .max(128, "Password must not exceed 128 characters")
     .regex(/[a-z]/, "Password must contain at least one lowercase letter")
     .regex(/[A-Z]/, "Password must contain at least one uppercase letter")
     .regex(/[0-9]/, "Password must contain at least one number")
@@ -158,4 +158,8 @@ export const siteStaffQuerySchema = z.object({
     .string({ required_error: "ID công trường siteId là bắt buộc" })
     .uuid("ID công trường siteId phải là UUID hợp lệ")
     .describe("ID công trường cần lấy danh sách nhân sự an toàn (UUID bắt buộc)"),
+});
+
+export const internalUnassignSiteParamSchema = z.object({
+  siteId: z.string().uuid("ID công trường siteId phải là UUID hợp lệ"),
 });

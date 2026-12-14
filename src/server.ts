@@ -141,3 +141,11 @@ async function handleShutdown(signal: string) {
 
 process.on("SIGTERM", () => handleShutdown("SIGTERM"));
 process.on("SIGINT", () => handleShutdown("SIGINT"));
+process.on("unhandledRejection", (reason) => {
+  console.error("[Server] Unhandled Promise Rejection:", reason);
+  void handleShutdown("UNHANDLED_REJECTION");
+});
+process.on("uncaughtException", (err) => {
+  console.error("[Server] Uncaught Exception:", err);
+  void handleShutdown("UNCAUGHT_EXCEPTION");
+});

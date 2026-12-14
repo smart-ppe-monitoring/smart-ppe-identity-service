@@ -16,6 +16,7 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 RUN pnpm exec prisma generate
 RUN pnpm build
+RUN pnpm prune --prod
 
 # ── Stage 3: runner ──
 FROM node:22-alpine AS runner

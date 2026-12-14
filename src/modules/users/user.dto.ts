@@ -13,6 +13,8 @@ export interface UserQueryDto {
   order?: "asc" | "desc";
   page?: number;
   limit?: number;
+  allowedSiteIds?: string[];
+  excludeRoles?: string[];
 }
 
 export interface UserSummaryDto {

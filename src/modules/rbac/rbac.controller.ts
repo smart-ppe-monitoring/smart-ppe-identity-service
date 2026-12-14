@@ -38,7 +38,7 @@ export class RbacController {
       const context = {
         actorId: req.user?.id,
         ipAddress: req.ip,
-        userAgent: req.headers["user-agent"],
+        userAgent: req.headers?.["user-agent"],
       };
       const result = await this.service.createRole(body, context);
       res.status(201).json({ success: true, data: result });
@@ -54,7 +54,7 @@ export class RbacController {
       const context = {
         actorId: req.user?.id,
         ipAddress: req.ip,
-        userAgent: req.headers["user-agent"],
+        userAgent: req.headers?.["user-agent"],
       };
       const result = await this.service.updateRole(id, body, context);
       res.json({ success: true, data: result });
@@ -69,7 +69,7 @@ export class RbacController {
       const context = {
         actorId: req.user?.id,
         ipAddress: req.ip,
-        userAgent: req.headers["user-agent"],
+        userAgent: req.headers?.["user-agent"],
       };
       await this.service.deleteRole(id, context);
       res.json({ success: true, message: "Role deleted successfully" });
@@ -125,7 +125,7 @@ export class RbacController {
       const context = {
         actorId: req.user?.id,
         ipAddress: req.ip,
-        userAgent: req.headers["user-agent"],
+        userAgent: req.headers?.["user-agent"],
       };
       const result = await this.service.syncRolePermissions(
         id,
@@ -148,7 +148,7 @@ export class RbacController {
       const context = {
         actorId: req.user?.id,
         ipAddress: req.ip,
-        userAgent: req.headers["user-agent"],
+        userAgent: req.headers?.["user-agent"],
       };
       const result = await this.service.removePermissionFromRole(
         id,
@@ -168,7 +168,7 @@ export class RbacController {
       const context = {
         actorId: req.user?.id,
         ipAddress: req.ip,
-        userAgent: req.headers["user-agent"],
+        userAgent: req.headers?.["user-agent"],
       };
       const result = await this.service.assignUserRole(
         id,

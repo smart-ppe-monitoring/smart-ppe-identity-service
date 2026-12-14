@@ -12,6 +12,7 @@ import {
 } from "../common/services/jwt-key.service";
 import { jwtConfig } from "../config/jwt.config";
 import { extractTokenFromRequest } from "./auth.middleware";
+import { tokenRevocationService } from "../common/services/token-revocation.service";
 
 export interface VerifyJwtLocallyOptions {
   /**
@@ -250,38 +251,8 @@ export function createVerifyJwtLocally(options: VerifyJwtLocallyOptions = {}) {
 
       const { alg, kid } = decodedComplete.header;
 
-      // 2. Chặn các thuật toán không an toàn hoặc không được phép (chống Algorithm Confusion)
+      // 2. Chặn các thuật toán không an toàn hoặc không được phép (chỉ chấp nhận RS256)
       if (alg !== JWT_ALGORITHM.RS256) {
-        // Chỉ cho phép HS256 nếu hệ thống được cấu hình tường minh chạy ở chế độ HS256
-        if (
-          jwtKeyService.getAlgorithm() === JWT_ALGORITHM.HS256 &&
-          alg === JWT_ALGORITHM.HS256
-        ) {
-          const payload = jwt.verify(token, jwtConfig.accessSecret, {
-            algorithms: [JWT_ALGORITHM.HS256],
-          }) as AccessTokenClaims;
-
-          if (
-            payload.purpose === "2FA_VERIFICATION" ||
-            payload.type === "TEMP" ||
-            (payload.purpose && payload.purpose !== "ACCESS")
-          ) {
-            throw new AppError(
-              "Token không hợp lệ để truy cập tài nguyên được bảo vệ",
-              401,
-              ERROR_CODE.UNAUTHORIZED,
-            );
-          }
-
-          req.user = {
-            id: payload.id,
-            email: payload.email,
-            role: payload.role as any,
-            roleId: payload.roleId,
-          };
-          return next();
-        }
-
         throw new AppError(
           `Thuật toán '${alg}' không được chấp nhận. Yêu cầu RS256.`,
           401,
@@ -348,6 +319,22 @@ export function createVerifyJwtLocally(options: VerifyJwtLocallyOptions = {}) {
           403,
           ERROR_CODE.FORBIDDEN,
         );
+      }
+
+      // 5.1 Kiểm tra thu hồi tức thì qua Redis (bỏ qua SSE ticket)
+      if (payload.purpose !== "SSE_STREAM_TICKET") {
+        const isRevoked = await tokenRevocationService.isTokenRevoked({
+          userId: payload.id,
+          roleId: payload.roleId,
+          iat: (payload as { iat?: number }).iat,
+        });
+        if (isRevoked) {
+          throw new AppError(
+            "Phiên đăng nhập hoặc quyền hạn đã bị thu hồi",
+            401,
+            ERROR_CODE.TOKEN_REVOKED,
+          );
+        }
       }
 
       // 6. Gán context user cho microservice hiện tại

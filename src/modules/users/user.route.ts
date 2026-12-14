@@ -19,6 +19,7 @@ import {
   internalIncidentRecipientsQuerySchema,
   internalActiveRecipientIdsQuerySchema,
   siteStaffQuerySchema,
+  internalUnassignSiteParamSchema,
 } from "./user.validation";
 import { PERMISSIONS } from "../../common/constants/permission.constant";
 
@@ -64,6 +65,12 @@ router.get(
   requireInternalServiceToken,
   validate(internalActiveRecipientIdsQuerySchema, "query"),
   controller.findActiveRecipientIds,
+);
+router.post(
+  "/internal/sites/:siteId/unassign",
+  requireInternalServiceToken,
+  validate(internalUnassignSiteParamSchema, "params"),
+  controller.unassignSiteFromAllUsers,
 );
 router.get(
   "/:id",

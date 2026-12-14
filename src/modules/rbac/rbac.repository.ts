@@ -77,7 +77,7 @@ export class RbacRepository {
             },
           },
           _count: {
-            select: { users: true },
+            select: { users: { where: { deletedAt: null } } },
           },
         },
         orderBy: { [sortBy]: order },
@@ -112,7 +112,7 @@ export class RbacRepository {
           },
         },
         _count: {
-          select: { users: true },
+          select: { users: { where: { deletedAt: null } } },
         },
       },
     });
@@ -173,9 +173,26 @@ export class RbacRepository {
   }
 
   async deleteRole(id: string) {
-    return prisma.role.delete({
-      where: { id },
-    });
+    return this.db.$transaction(async (tx) => {
+      const softDeletedCount = await tx.user.count({
+        where: { roleId: id, deletedAt: { not: null } },
+      });
+      if (softDeletedCount > 0) {
+        const fallbackRole = await tx.role.findUnique({
+          where: { name: "USER" },
+          select: { id: true },
+        });
+        if (fallbackRole && fallbackRole.id !== id) {
+          await tx.user.updateMany({
+            where: { roleId: id, deletedAt: { not: null } },
+            data: { roleId: fallbackRole.id },
+          });
+        }
+      }
+      return tx.role.delete({
+        where: { id },
+      });
+    }, DEFAULT_TRANSACTION_OPTIONS);
   }
 
   async findAllPermissions(query?: {
@@ -433,55 +450,63 @@ export class RbacRepository {
 
     const whereClause = Prisma.sql`WHERE ${Prisma.join(whereConditions, " AND ")}`;
 
-    const [rawLogs, countResult] = await prisma.$transaction([
-      prisma.$queryRaw<
-        Array<{
-          id: string;
-          actor_id: string | null;
-          action: string;
-          target_type: string;
-          target_id: string;
-          details: unknown;
-          ip_address: string | null;
-          user_agent: string | null;
-          created_at: Date;
-          rank: number;
-        }>
-      >`
-        SELECT
-          a.id, a.actor_id, a.action, a.target_type, a.target_id,
-          a.details, a.ip_address, a.user_agent, a.created_at,
-          ts_rank(to_tsvector('simple', coalesce(a.action, '') || ' ' || coalesce(a.target_type, '') || ' ' || coalesce(a.ip_address, '') || ' ' || coalesce(a.user_agent, '')), to_tsquery('simple', ${tsQuery})) as rank
-        FROM audit_logs a
-        ${whereClause}
-        ORDER BY rank DESC, a.created_at DESC
-        OFFSET ${skip}
-        LIMIT ${take}
-      `,
-      prisma.$queryRaw<Array<{ count: bigint }>>`
-        SELECT COUNT(*)::bigint as count
-        FROM audit_logs a
-        ${whereClause}
-      `,
-    ]);
+    try {
+      const [rawLogs, countResult] = await prisma.$transaction([
+        prisma.$queryRaw<
+          Array<{
+            id: string;
+            actor_id: string | null;
+            action: string;
+            target_type: string;
+            target_id: string;
+            details: unknown;
+            ip_address: string | null;
+            user_agent: string | null;
+            created_at: Date;
+            rank: number;
+          }>
+        >`
+          SELECT
+            a.id, a.actor_id, a.action, a.target_type, a.target_id,
+            a.details, a.ip_address, a.user_agent, a.created_at,
+            ts_rank(to_tsvector('simple', coalesce(a.action, '') || ' ' || coalesce(a.target_type, '') || ' ' || coalesce(a.ip_address, '') || ' ' || coalesce(a.user_agent, '')), to_tsquery('simple', ${tsQuery})) as rank
+          FROM audit_logs a
+          ${whereClause}
+          ORDER BY rank DESC, a.created_at DESC
+          OFFSET ${skip}
+          LIMIT ${take}
+        `,
+        prisma.$queryRaw<Array<{ count: bigint }>>`
+          SELECT COUNT(*)::bigint as count
+          FROM audit_logs a
+          ${whereClause}
+        `,
+      ]);
 
-    const total = Number(countResult[0]?.count ?? 0);
-    const data = rawLogs.map((l) => ({
-      id: l.id,
-      actorId: l.actor_id,
-      action: l.action,
-      targetType: l.target_type,
-      targetId: l.target_id,
-      details: l.details,
-      ipAddress: l.ip_address,
-      userAgent: l.user_agent,
-      createdAt: l.created_at,
-    }));
+      const total = Number(countResult[0]?.count ?? 0);
+      const data = rawLogs.map((l) => ({
+        id: l.id,
+        actorId: l.actor_id,
+        action: l.action,
+        targetType: l.target_type,
+        targetId: l.target_id,
+        details: l.details,
+        ipAddress: l.ip_address,
+        userAgent: l.user_agent,
+        createdAt: l.created_at,
+      }));
 
-    return {
-      data,
-      meta: formatPaginationMeta(safePage, safeLimit, total),
-    };
+      return {
+        data,
+        meta: formatPaginationMeta(safePage, safeLimit, total),
+      };
+    } catch (err: any) {
+      console.warn(
+        "[RbacRepository] searchAuditLogsFts error, falling back to findAllAuditLogs:",
+        err?.message || err,
+      );
+      return this.findAllAuditLogs(query);
+    }
   }
 }
 

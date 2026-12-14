@@ -24,18 +24,23 @@ export const createRoleSchema = z.object({
     .optional(),
 });
 
-export const updateRoleSchema = z.object({
-  name: z
-    .string()
-    .min(2, "Tên vai trò tối thiểu 2 ký tự")
-    .max(50, "Tên vai trò tối đa 50 ký tự")
-    .regex(
-      /^[A-Z0-9_]+$/,
-      "Tên vai trò chỉ được gồm chữ hoa, số và dấu gạch dưới",
-    )
-    .optional(),
-  description: z.string().max(255, "Mô tả tối đa 255 ký tự").optional(),
-});
+export const updateRoleSchema = z
+  .object({
+    name: z
+      .string()
+      .min(2, "Tên vai trò tối thiểu 2 ký tự")
+      .max(50, "Tên vai trò tối đa 50 ký tự")
+      .regex(
+        /^[A-Z0-9_]+$/,
+        "Tên vai trò chỉ được gồm chữ hoa, số và dấu gạch dưới",
+      )
+      .optional(),
+    description: z.string().max(255, "Mô tả tối đa 255 ký tự").optional(),
+  })
+  .refine(
+    (data) => data.name !== undefined || data.description !== undefined,
+    "Cần cung cấp ít nhất một trường để cập nhật vai trò",
+  );
 
 export const assignPermissionsSchema = z.object({
   permissionIds: z
@@ -64,7 +69,7 @@ export const rolePermissionParamsSchema = z.object({
 });
 
 export const roleQuerySchema = z.object({
-  search: z.string().optional(),
+  search: z.string().trim().max(100, "Từ khóa tìm kiếm tối đa 100 ký tự").optional(),
   sortBy: z.enum(["name", "createdAt"]).default("createdAt"),
   order: z.enum(["asc", "desc"]).default("asc"),
   page: z.coerce.number().int().positive().default(1),

@@ -362,9 +362,18 @@ export function registerRbacOpenApi(): void {
           "application/json": {
             schema: z.object({
               success: z.boolean().openapi({ example: true }),
-              message: z
-                .string()
-                .openapi({ example: "Gán vai trò cho người dùng thành công" }),
+              data: z.object({
+                id: z.string().uuid(),
+                email: z.string().email().nullable(),
+                fullName: z.string().nullable(),
+                roleId: z.string().uuid(),
+                role: z.object({
+                  id: z.string().uuid(),
+                  name: z.string(),
+                }),
+                siteIds: z.array(z.string().uuid()),
+                isActive: z.boolean(),
+              }),
             }),
           },
         },

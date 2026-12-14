@@ -43,7 +43,7 @@ describe("AuthService.refresh & Access Token Permissions Test Suite (SEC-15)", (
         email: user.email,
         role: user.role.name,
         roleId: user.roleId,
-        purpose: JWT_PURPOSE.ACCESS,
+        purpose: JWT_PURPOSE.REFRESH,
         jti: "test-jti-uuid",
       },
       jwtConfig.refreshSecret,
@@ -91,7 +91,7 @@ describe("AuthService.refresh & Access Token Permissions Test Suite (SEC-15)", (
         email: adminUser.email,
         role: adminUser.role.name,
         roleId: adminUser.roleId,
-        purpose: JWT_PURPOSE.ACCESS,
+        purpose: JWT_PURPOSE.REFRESH,
         jti: "admin-jti-uuid",
       },
       jwtConfig.refreshSecret,
@@ -124,7 +124,7 @@ describe("AuthService.refresh & Access Token Permissions Test Suite (SEC-15)", (
   it("should reject refresh if user is inactive or deleted with 401 USER_INACTIVE", async () => {
     const userId = "e0000000-0000-0000-0000-000000000005";
     const token = jwt.sign(
-      { id: userId, email: "inactive@company.local", purpose: JWT_PURPOSE.ACCESS },
+      { id: userId, email: "inactive@company.local", purpose: JWT_PURPOSE.REFRESH },
       jwtConfig.refreshSecret,
       { expiresIn: "7d" },
     );
@@ -155,6 +155,25 @@ describe("AuthService.refresh & Access Token Permissions Test Suite (SEC-15)", (
     authService = new AuthService();
     await assert.rejects(
       async () => authService.refresh("malformed-or-tampered-token"),
+      (err: AppError) =>
+        err.statusCode === 401 && err.code === ERROR_CODE.TOKEN_INVALID,
+    );
+  });
+
+  it("should reject refresh if token purpose is ACCESS instead of REFRESH with 401 TOKEN_INVALID", async () => {
+    const tokenWithWrongPurpose = jwt.sign(
+      {
+        id: "f0000000-0000-0000-0000-000000000006",
+        purpose: JWT_PURPOSE.ACCESS,
+        jti: "wrong-purpose-jti",
+      },
+      jwtConfig.refreshSecret,
+      { expiresIn: "7d" },
+    );
+
+    authService = new AuthService();
+    await assert.rejects(
+      async () => authService.refresh(tokenWithWrongPurpose),
       (err: AppError) =>
         err.statusCode === 401 && err.code === ERROR_CODE.TOKEN_INVALID,
     );

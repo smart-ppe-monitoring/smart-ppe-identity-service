@@ -113,4 +113,12 @@ export async function handleApiShutdown(signal: string): Promise<void> {
 if (process.env.NODE_ENV !== "test") {
   process.on("SIGTERM", () => handleApiShutdown("SIGTERM"));
   process.on("SIGINT", () => handleApiShutdown("SIGINT"));
+  process.on("unhandledRejection", (reason) => {
+    console.error("[API Server] Unhandled Promise Rejection:", reason);
+    void handleApiShutdown("UNHANDLED_REJECTION");
+  });
+  process.on("uncaughtException", (err) => {
+    console.error("[API Server] Uncaught Exception:", err);
+    void handleApiShutdown("UNCAUGHT_EXCEPTION");
+  });
 }

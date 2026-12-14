@@ -98,7 +98,7 @@ const SYSTEM_PERMISSIONS = [
     name: "NOTIFICATION_UPDATE",
     resource: "NOTIFICATION",
     action: "UPDATE",
-    description: "Kích hoạt retry gửi lại email bị lỗi",
+    description: "Kích hoạt gửi lại email bị lỗi",
   },
   {
     name: "NOTIFICATION_DELETE",
@@ -116,7 +116,7 @@ const SYSTEM_PERMISSIONS = [
     name: "NOTIFICATION_TEMPLATE_MANAGE",
     resource: "NOTIFICATION_TEMPLATE",
     action: "MANAGE",
-    description: "Quản lý, tạo mới, cập nhật và test mẫu thông báo",
+    description: "Quản lý, tạo mới, cập nhật và kiểm thử mẫu thông báo",
   },
 
   // Audit Logs
@@ -130,7 +130,7 @@ const SYSTEM_PERMISSIONS = [
     name: "AUDIT_LOG_EXPORT",
     resource: "AUDIT_LOG",
     action: "EXPORT",
-    description: "Xuất nhật ký kiểm toán hệ thống (CSV/JSON)",
+    description: "Xuất nhật ký kiểm toán hệ thống dạng CSV hoặc JSON",
   },
 
   // System Maintenance
@@ -158,13 +158,13 @@ const SYSTEM_PERMISSIONS = [
     name: "API_KEY_READ",
     resource: "API_KEY",
     action: "READ",
-    description: "Xem danh sách và chi tiết API Keys",
+    description: "Xem danh sách và chi tiết khóa API",
   },
   {
     name: "API_KEY_MANAGE",
     resource: "API_KEY",
     action: "MANAGE",
-    description: "Tạo, thu hồi và quản lý API Keys",
+    description: "Tạo, thu hồi và quản lý khóa API",
   },
 
   // Webhooks
@@ -172,13 +172,13 @@ const SYSTEM_PERMISSIONS = [
     name: "WEBHOOK_READ",
     resource: "WEBHOOK",
     action: "READ",
-    description: "Xem danh sách Webhook Endpoints và lịch sử giao nhận",
+    description: "Xem danh sách Webhook và lịch sử giao nhận",
   },
   {
     name: "WEBHOOK_MANAGE",
     resource: "WEBHOOK",
     action: "MANAGE",
-    description: "Đăng ký, cấu hình và kích hoạt retry Webhook deliveries",
+    description: "Đăng ký, cấu hình và kích hoạt gửi lại Webhook",
   },
 
   // System Configuration & Feature Flags
@@ -186,7 +186,7 @@ const SYSTEM_PERMISSIONS = [
     name: "SYSTEM_CONFIG_READ",
     resource: "SYSTEM_CONFIG",
     action: "READ",
-    description: "Xem cấu hình hệ thống và feature flags",
+    description: "Xem cấu hình hệ thống và cờ tính năng",
   },
   {
     name: "SYSTEM_CONFIG_MANAGE",
@@ -253,7 +253,7 @@ const SYSTEM_PERMISSIONS = [
     name: "PPE_ZONE_READ",
     resource: "PPE_ZONE",
     action: "READ",
-    description: "Xem danh sách và chi tiết khu vực/zone",
+    description: "Xem danh sách và chi tiết phân khu",
   },
   {
     name: "PPE_ZONE_MANAGE",
@@ -295,7 +295,7 @@ const SYSTEM_PERMISSIONS = [
     name: "PPE_SAFETY_CONFIG_MANAGE",
     resource: "PPE_SAFETY_CONFIG",
     action: "MANAGE",
-    description: "Cập nhật ngưỡng confidence, thời gian xác nhận và cooldown",
+    description: "Cập nhật ngưỡng tin cậy, thời gian xác nhận và thời gian chờ cảnh báo",
   },
   {
     name: "PPE_INCIDENT_READ",
@@ -307,7 +307,7 @@ const SYSTEM_PERMISSIONS = [
     name: "PPE_INCIDENT_REVIEW",
     resource: "PPE_INCIDENT",
     action: "REVIEW",
-    description: "Xác nhận vi phạm: True Violation hoặc False Alarm",
+    description: "Thẩm định vi phạm thật hoặc cảnh báo sai",
   },
   {
     name: "PPE_INCIDENT_UPDATE",
@@ -337,19 +337,19 @@ const SYSTEM_PERMISSIONS = [
     name: "PPE_REPORTING_EXPORT",
     resource: "PPE_REPORTING",
     action: "EXPORT",
-    description: "Xuất báo cáo vi phạm an toàn (PDF/Excel)",
+    description: "Xuất báo cáo vi phạm an toàn dạng PDF hoặc Excel",
   },
   {
     name: "PPE_AI_METRICS_READ",
     resource: "PPE_REPORTING",
     action: "READ_METRICS",
-    description: "Theo dõi False Alert Rate và hiệu quả hệ thống AI",
+    description: "Theo dõi tỷ lệ cảnh báo sai và hiệu quả mô hình AI",
   },
   {
     name: "PPE_MODEL_READ",
     resource: "PPE_MODEL",
     action: "READ",
-    description: "Xem danh sách và thông tin phiên bản mô hình AI (YOLO)",
+    description: "Xem danh sách và thông tin phiên bản mô hình AI",
   },
   {
     name: "PPE_MODEL_MANAGE",
@@ -363,13 +363,13 @@ const SYSTEM_PERMISSIONS = [
     name: "PPE_BROKER_PUBLISH",
     resource: "PPE_BROKER",
     action: "PUBLISH",
-    description: "Phát hành sự kiện vào Message Broker (Kafka/EventBus)",
+    description: "Phát hành sự kiện vào hệ thống truyền tin Kafka",
   },
   {
     name: "PPE_BROKER_MANAGE",
     resource: "PPE_BROKER",
     action: "MANAGE",
-    description: "Quản lý cấu hình Message Broker và Dead-Letter Queue",
+    description: "Quản lý cấu hình hệ thống truyền tin và hàng đợi lỗi",
   },
 
   // Reliability, Idempotency & Fault Tolerance
@@ -377,13 +377,13 @@ const SYSTEM_PERMISSIONS = [
     name: "PPE_RELIABILITY_READ",
     resource: "PPE_RELIABILITY",
     action: "READ",
-    description: "Xem trạng thái Outbox, Retry và Idempotency",
+    description: "Xem trạng thái hàng đợi sự kiện, thử lại và chống trùng lặp",
   },
   {
     name: "PPE_RELIABILITY_MANAGE",
     resource: "PPE_RELIABILITY",
     action: "MANAGE",
-    description: "Quản lý tái xử lý Outbox và phục hồi sự cố hệ thống",
+    description: "Quản lý tái xử lý sự kiện tồn đọng và phục hồi sự cố hệ thống",
   },
 ];
 
@@ -497,12 +497,12 @@ async function main() {
     },
     {
       name: "SAFETY_MANAGER",
-      description: "Quản lý an toàn công trường (Công trường, Camera, Cấu hình AI, Báo cáo)",
+      description: "Quản lý an toàn tại công trường, camera, cấu hình AI và báo cáo",
       isSystem: true,
     },
     {
       name: "SAFETY_OFFICER",
-      description: "Cán bộ an toàn trực ban (Giám sát cảnh báo, Duyệt True/False Alarm, Xử lý sự cố)",
+      description: "Cán bộ an toàn trực ban giám sát cảnh báo, thẩm định và xử lý sự cố",
       isSystem: true,
     },
     {

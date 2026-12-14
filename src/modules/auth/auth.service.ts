@@ -60,6 +60,7 @@ import {
 import { parseDurationToMs } from "../../common/helpers/date.helper";
 import { permissionCacheService } from "../../common/services/permission-cache.service";
 import { envConfig } from "../../config/env.config";
+import { tokenRevocationService } from "../../common/services/token-revocation.service";
 import {
   verifyGoogleIdToken,
   exchangeGoogleCode,
@@ -393,7 +394,7 @@ export class AuthService {
     const accessToken = jwtKeyService.signAccessToken(payload);
 
     const refreshToken = jwt.sign(
-      { ...payload, purpose: JWT_PURPOSE.REFRESH, jti: crypto.randomUUID() },
+      { id: user.id, purpose: JWT_PURPOSE.REFRESH, jti: crypto.randomUUID() },
       jwtConfig.refreshSecret,
       { expiresIn: jwtConfig.refreshExpiresIn as jwt.SignOptions["expiresIn"] },
     );
@@ -959,7 +960,10 @@ export class AuthService {
         algorithms: ["HS256"],
       });
 
-      if (!isRefreshTokenPayload(verified)) {
+      if (
+        !isRefreshTokenPayload(verified) ||
+        verified.purpose !== JWT_PURPOSE.REFRESH
+      ) {
         throw new AppError(
           "Invalid refresh token payload",
           401,
@@ -1009,7 +1013,7 @@ export class AuthService {
     const newAccessToken = jwtKeyService.signAccessToken(newPayload);
 
     const newRefreshToken = jwt.sign(
-      { ...newPayload, purpose: JWT_PURPOSE.REFRESH, jti: crypto.randomUUID() },
+      { id: user.id, purpose: JWT_PURPOSE.REFRESH, jti: crypto.randomUUID() },
       jwtConfig.refreshSecret,
       { expiresIn: jwtConfig.refreshExpiresIn as jwt.SignOptions["expiresIn"] },
     );
@@ -1301,7 +1305,11 @@ export class AuthService {
       );
   }
 
-  async updatePassword(userId: string, data: UpdatePasswordDto): Promise<void> {
+  async updatePassword(
+    userId: string,
+    data: UpdatePasswordDto,
+    metadata?: { ipAddress?: string; userAgent?: string },
+  ): Promise<void> {
     // SEC-22: Giới hạn độ dài mật khẩu để chống Event Loop Starvation trong bcryptjs (CWE-400)
     if (
       (data.newPassword && data.newPassword.length > 128) ||
@@ -1357,6 +1365,21 @@ export class AuthService {
     const passwordHash = await bcrypt.hash(data.newPassword, 10);
     await this.repository.updatePasswordAndRevokeTokens(userId, passwordHash);
     permissionCacheService.invalidateUser(userId);
+    await tokenRevocationService.revokeUserAccess(userId, {
+      revokeSessions: false,
+    });
+
+    if (typeof (this.repository as any)?.createAuditLog === "function") {
+      await this.repository.createAuditLog({
+        actorId: userId,
+        action: AUDIT_ACTION.UPDATE_PASSWORD,
+        targetType: AUDIT_TARGET_TYPE.USER,
+        targetId: userId,
+        details: { selfUpdate: true },
+        ipAddress: metadata?.ipAddress,
+        userAgent: metadata?.userAgent,
+      });
+    }
 
     notificationDispatcher
       .notify(
@@ -1426,7 +1449,10 @@ export class AuthService {
     }
   }
 
-  async resetPassword(data: ResetPasswordDto): Promise<void> {
+  async resetPassword(
+    data: ResetPasswordDto,
+    metadata?: { ipAddress?: string; userAgent?: string },
+  ): Promise<void> {
     const resetToken = await this.repository.findPasswordResetToken(data.token);
     if (!resetToken) {
       throw new AppError(
@@ -1471,6 +1497,21 @@ export class AuthService {
       resetToken.id,
     );
     permissionCacheService.invalidateUser(resetToken.userId);
+    await tokenRevocationService.revokeUserAccess(resetToken.userId, {
+      revokeSessions: false,
+    });
+
+    if (typeof (this.repository as any)?.createAuditLog === "function") {
+      await this.repository.createAuditLog({
+        actorId: resetToken.userId,
+        action: AUDIT_ACTION.RESET_PASSWORD,
+        targetType: AUDIT_TARGET_TYPE.USER,
+        targetId: resetToken.userId,
+        details: { viaResetToken: true },
+        ipAddress: metadata?.ipAddress,
+        userAgent: metadata?.userAgent,
+      });
+    }
 
     notificationDispatcher
       .notify(
@@ -1498,18 +1539,14 @@ export class AuthService {
       return;
     }
 
-    // P1-03: Cooldown guard (60s) to prevent email flooding / bombing
+    // P1-03: Cooldown guard (60s) to prevent email flooding while returning neutral 200 to prevent enumeration
     const activeToken =
       await this.repository.findActiveVerificationTokenByUserId(user.id);
     if (activeToken) {
       const timeSinceCreated = Date.now() - activeToken.createdAt.getTime();
       const COOLDOWN_MS = 60 * 1000;
       if (timeSinceCreated < COOLDOWN_MS) {
-        throw new AppError(
-          "Vui lòng đợi 60 giây trước khi yêu cầu gửi lại email xác thực",
-          429,
-          ERROR_CODE.TOO_MANY_REQUESTS,
-        );
+        return;
       }
     }
 

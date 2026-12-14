@@ -220,7 +220,10 @@ export class AuthController {
   updatePassword = async (req: Request, res: Response, next: NextFunction) => {
     try {
       const body = req.body as UpdatePasswordDto;
-      await this.service.updatePassword(req.user.id, body);
+      await this.service.updatePassword(req.user.id, body, {
+        ipAddress: req.ip,
+        userAgent: req.headers?.["user-agent"],
+      });
 
       this.clearAuthCookies(res);
 
@@ -238,7 +241,7 @@ export class AuthController {
       const body = req.body as ForgotPasswordDto;
       await this.service.forgotPassword(body, {
         ipAddress: req.ip || (req.socket?.remoteAddress as string | undefined),
-        userAgent: req.headers["user-agent"],
+        userAgent: req.headers?.["user-agent"],
       });
 
       res.json({
@@ -253,7 +256,10 @@ export class AuthController {
   resetPassword = async (req: Request, res: Response, next: NextFunction) => {
     try {
       const body = req.body as ResetPasswordDto;
-      await this.service.resetPassword(body);
+      await this.service.resetPassword(body, {
+        ipAddress: req.ip,
+        userAgent: req.headers?.["user-agent"],
+      });
 
       this.clearAuthCookies(res);
 

@@ -80,17 +80,19 @@ export class EventBusService {
         maxRetriesPerRequest: null,
         enableReadyCheck: false,
         lazyConnect: true,
-        retryStrategy: (times) => {
-          if (times > 2) {
-            this.isRedisAvailable = false;
-            return null;
-          }
-          return Math.min(times * 200, 500);
-        },
+        retryStrategy: (times) => Math.min(times * 500, 10000),
       });
 
-      this.redisConnection.on("connect", () => {
+      this.redisConnection.on("ready", () => {
         this.isRedisAvailable = true;
+      });
+
+      this.redisConnection.on("close", () => {
+        this.isRedisAvailable = false;
+      });
+
+      this.redisConnection.on("end", () => {
+        this.isRedisAvailable = false;
       });
 
       this.redisConnection.on("error", () => {
@@ -194,9 +196,11 @@ export class EventBusService {
           return envelope;
         }
 
-        // Nếu không nằm trong transaction mở, tiếp tục dispatch và mark published ngay
-        await this.enqueueEnvelope(envelope);
-        await this.outboxRepo.markPublished(outboxRecord.id).catch(() => {});
+        // Nếu không nằm trong transaction mở, chỉ đánh dấu PUBLISHED khi enqueue bền vào Redis/BullMQ
+        const enqueuedDurably = await this.enqueueEnvelope(envelope);
+        if (enqueuedDurably) {
+          await this.outboxRepo.markPublished(outboxRecord.id).catch(() => {});
+        }
         return envelope;
       } catch (err: any) {
         if (options?.tx) {
@@ -215,9 +219,10 @@ export class EventBusService {
   }
 
   /**
-   * Đẩy envelope vào hàng đợi BullMQ hoặc in-memory
+   * Đẩy envelope vào hàng đợi BullMQ hoặc in-memory.
+   * Trả về `true` nếu enqueue bền qua Redis/BullMQ, `false` nếu fallback về bộ nhớ tạm.
    */
-  private async enqueueEnvelope(envelope: EventEnvelope): Promise<void> {
+  private async enqueueEnvelope(envelope: EventEnvelope): Promise<boolean> {
     if (this.isRedisAvailable) {
       try {
         if (
@@ -228,14 +233,14 @@ export class EventBusService {
           await this.notificationQueue.add(envelope.name, envelope, {
             jobId: envelope.id,
           });
-          return;
+          return true;
         }
 
         if (this.queue) {
           await this.queue.add(envelope.name, envelope, {
             jobId: envelope.id,
           });
-          return;
+          return true;
         }
       } catch {
         // Fallback in-memory
@@ -250,6 +255,7 @@ export class EventBusService {
     });
 
     this.triggerInMemoryProcessing();
+    return false;
   }
 
   private triggerInMemoryProcessing(): void {

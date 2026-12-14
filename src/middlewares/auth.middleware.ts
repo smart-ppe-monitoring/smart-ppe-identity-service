@@ -5,6 +5,7 @@ import { AppError } from "../common/errors/app-error";
 import { ERROR_CODE } from "../common/errors/error-code";
 import { permissionCacheService } from "../common/services/permission-cache.service";
 import { jwtKeyService } from "../common/services/jwt-key.service";
+import { tokenRevocationService } from "../common/services/token-revocation.service";
 import { JWT_PURPOSE, JWT_ALGORITHM } from "../common/constants/jwt.constant";
 
 export function extractTokenFromRequest(req: Request): string | undefined {
@@ -79,6 +80,7 @@ export async function authMiddleware(
           mustChangePassword?: boolean;
           purpose?: string;
           type?: string;
+          iat?: number;
         }
       | undefined;
 
@@ -132,6 +134,24 @@ export async function authMiddleware(
       return;
     }
 
+    if (payload.purpose !== JWT_PURPOSE.SSE_STREAM_TICKET) {
+      const isRevoked = await tokenRevocationService.isTokenRevoked({
+        userId: payload.id,
+        roleId: payload.roleId,
+        iat: payload.iat,
+      });
+      if (isRevoked) {
+        next(
+          new AppError(
+            "Phiên đăng nhập hoặc quyền hạn đã bị thu hồi",
+            401,
+            ERROR_CODE.TOKEN_REVOKED,
+          ),
+        );
+        return;
+      }
+    }
+
     // Xác thực trạng thái người dùng (cached 60s) chống dùng JWT cũ khi tài khoản bị khóa hoặc xóa mềm
     const userState = await permissionCacheService.getUserState(payload.id);
     if (!userState || !userState.isActive || userState.deletedAt) {
@@ -167,18 +187,45 @@ export async function authMiddleware(
       return;
     }
 
-    const userSiteIds =
-      userState.siteIds && userState.siteIds.length > 0
-        ? userState.siteIds
-        : Array.isArray(payload.siteIds)
-          ? payload.siteIds
-          : payload.siteId
-            ? [payload.siteId]
-            : [];
+    const userSiteIds = Array.isArray(userState.siteIds)
+      ? userState.siteIds
+      : Array.isArray(payload.siteIds)
+        ? payload.siteIds
+        : payload.siteId
+          ? [payload.siteId]
+          : [];
     const userSiteId =
-      userSiteIds.length > 0
-        ? userSiteIds[0]
-        : payload.siteId || null;
+      userSiteIds.length > 0 ? userSiteIds[0] : null;
+
+    if (payload.purpose !== JWT_PURPOSE.SSE_STREAM_TICKET) {
+      const isRevokedForCurrentRole =
+        await tokenRevocationService.isTokenRevoked({
+          userId: payload.id,
+          roleId: userState.roleId || payload.roleId,
+          iat: payload.iat,
+        });
+      if (isRevokedForCurrentRole) {
+        next(
+          new AppError(
+            "Phiên đăng nhập hoặc quyền hạn đã bị thu hồi",
+            401,
+            ERROR_CODE.TOKEN_REVOKED,
+          ),
+        );
+        return;
+      }
+    }
+
+    (req as {
+      verifiedTokenPermissions?: string[] | null;
+      verifiedTokenRoleId?: string;
+    }).verifiedTokenPermissions = Array.isArray(payload.permissions)
+      ? payload.permissions
+      : null;
+    (req as {
+      verifiedTokenPermissions?: string[] | null;
+      verifiedTokenRoleId?: string;
+    }).verifiedTokenRoleId = payload.roleId;
 
     req.user = {
       id: payload.id,

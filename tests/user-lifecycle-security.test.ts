@@ -559,7 +559,7 @@ describe("User Lifecycle & Security Hardening Test Suite", () => {
       assert.strictEqual(invalid.success, false);
 
       const tooLong = adminResetPasswordSchema.safeParse({
-        newPassword: "A".repeat(101) + "a1@!",
+        newPassword: "A".repeat(125) + "a1@!",
       });
       assert.strictEqual(tooLong.success, false);
 

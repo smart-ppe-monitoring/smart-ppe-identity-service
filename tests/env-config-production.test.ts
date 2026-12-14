@@ -13,6 +13,7 @@ describe("GRP-P0-01: Identity envSchema & JwtKeyService production safety", () =
     JWT_ALGORITHM: "RS256",
     JWT_ACCESS_SECRET: "a".repeat(32),
     JWT_REFRESH_SECRET: "b".repeat(32),
+    JWT_TEMP_SECRET: "d".repeat(32),
     ENCRYPTION_KEY: "c".repeat(32),
     GOOGLE_OAUTH_ALLOWED_REDIRECT_URIS: "https://fe-ppe.vercel.app/auth/callback",
     CORS_ALLOWED_ORIGINS: "https://fe-ppe.vercel.app",
@@ -49,6 +50,29 @@ describe("GRP-P0-01: Identity envSchema & JwtKeyService production safety", () =
     });
 
     assert.equal(parsed.success, false);
+  });
+
+  it("rejects missing JWT_TEMP_SECRET, JWT_TEMP_SECRET === JWT_REFRESH_SECRET, and HS256 in production", () => {
+    const missingTemp = envSchema.safeParse({
+      ...baseProdEnv,
+      JWT_PRIVATE_KEY: "./keys/private.key.pem",
+      JWT_TEMP_SECRET: "",
+    });
+    assert.equal(missingTemp.success, false);
+
+    const reusedTemp = envSchema.safeParse({
+      ...baseProdEnv,
+      JWT_PRIVATE_KEY: "./keys/private.key.pem",
+      JWT_TEMP_SECRET: baseProdEnv.JWT_REFRESH_SECRET,
+    });
+    assert.equal(reusedTemp.success, false);
+
+    const hs256Algo = envSchema.safeParse({
+      ...baseProdEnv,
+      JWT_PRIVATE_KEY: "./keys/private.key.pem",
+      JWT_ALGORITHM: "HS256",
+    });
+    assert.equal(hs256Algo.success, false);
   });
 
   it("JwtKeyService refuses ephemeral keypair generation in NODE_ENV=production when keys are missing", () => {

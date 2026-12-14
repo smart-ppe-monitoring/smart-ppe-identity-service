@@ -55,7 +55,10 @@ export class UserController {
   create = async (req: Request, res: Response, next: NextFunction) => {
     try {
       const body = req.body as CreateUserDto;
-      const result = await this.service.create(body, req.user?.id, req.user);
+      const result = await this.service.create(body, req.user?.id, req.user, {
+        ipAddress: req.ip,
+        userAgent: req.headers?.["user-agent"],
+      });
 
       res.status(201).json({
         success: true,
@@ -74,6 +77,10 @@ export class UserController {
         body,
         req.user?.id,
         req.user,
+        {
+          ipAddress: req.ip,
+          userAgent: req.headers?.["user-agent"],
+        },
       );
 
       res.json({
@@ -89,7 +96,10 @@ export class UserController {
     try {
       const { id } = req.params;
       const { siteIds } = req.body;
-      const result = await this.service.assignSites(id, siteIds, req.user?.id);
+      const result = await this.service.assignSites(id, siteIds, req.user?.id, {
+        ipAddress: req.ip,
+        userAgent: req.headers?.["user-agent"],
+      });
 
       res.json({
         success: true,
@@ -109,7 +119,7 @@ export class UserController {
         adminId,
         {
           ipAddress: req.ip,
-          userAgent: req.headers["user-agent"],
+          userAgent: req.headers?.["user-agent"],
         },
         req.user,
       );
@@ -132,7 +142,7 @@ export class UserController {
         adminId,
         {
           ipAddress: req.ip,
-          userAgent: req.headers["user-agent"],
+          userAgent: req.headers?.["user-agent"],
         },
         req.user,
       );
@@ -162,7 +172,7 @@ export class UserController {
         adminId,
         {
           ipAddress: req.ip,
-          userAgent: req.headers["user-agent"],
+          userAgent: req.headers?.["user-agent"],
         },
         req.user,
       );
@@ -198,7 +208,7 @@ export class UserController {
         req.params.id,
         req.params.sessionId,
         req.user?.id,
-        { ipAddress: req.ip, userAgent: req.headers["user-agent"] },
+        { ipAddress: req.ip, userAgent: req.headers?.["user-agent"] },
         req.user,
       );
       res.json({ success: true, message: "Phiên đăng nhập đã được thu hồi" });
@@ -216,7 +226,7 @@ export class UserController {
       const result = await this.service.revokeAllUserSessions(
         req.params.id,
         req.user?.id,
-        { ipAddress: req.ip, userAgent: req.headers["user-agent"] },
+        { ipAddress: req.ip, userAgent: req.headers?.["user-agent"] },
         req.user,
       );
       res.json({
@@ -250,7 +260,7 @@ export class UserController {
         req.params.id,
         req.params.deviceId,
         req.user?.id,
-        { ipAddress: req.ip, userAgent: req.headers["user-agent"] },
+        { ipAddress: req.ip, userAgent: req.headers?.["user-agent"] },
         req.user,
       );
       res.json({
@@ -311,6 +321,20 @@ export class UserController {
     try {
       const { siteId } = req.query as unknown as SiteStaffQueryDto;
       const data = await this.service.findSiteStaff(siteId, req.user);
+      res.json({ success: true, data });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  unassignSiteFromAllUsers = async (
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ) => {
+    try {
+      const { siteId } = req.params;
+      const data = await this.service.unassignSiteFromAllUsers(siteId);
       res.json({ success: true, data });
     } catch (error) {
       next(error);

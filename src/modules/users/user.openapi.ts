@@ -4,6 +4,7 @@ import {
   createUserSchema,
   updateUserSchema,
   userIdParamSchema,
+  assignUserSitesSchema,
   userSessionParamsSchema,
   userDeviceParamsSchema,
   adminResetPasswordSchema,
@@ -44,11 +45,10 @@ export function registerUserOpenApi(): void {
                   siteIds: z.array(z.string().uuid()),
                   isActive: z.boolean(),
                   twoFactorEnabled: z.boolean(),
-                  isEmailVerified: z.boolean(),
+                  mustChangePassword: z.boolean(),
                   role: z.object({
                     id: z.string().uuid(),
                     name: z.string(),
-                    description: z.string().nullable(),
                   }),
                   createdAt: z.string().datetime(),
                 }),
@@ -176,11 +176,12 @@ export function registerUserOpenApi(): void {
                 avatarUrl: z.string().nullable(),
                 siteIds: z.array(z.string().uuid()),
                 isActive: z.boolean(),
-                isEmailVerified: z.boolean(),
+                emailVerifiedAt: z.string().datetime().nullable(),
+                twoFactorEnabled: z.boolean(),
+                mustChangePassword: z.boolean(),
                 role: z.object({
                   id: z.string().uuid(),
                   name: z.string(),
-                  description: z.string().nullable(),
                 }),
                 createdAt: z.string().datetime(),
               }),
@@ -262,6 +263,41 @@ export function registerUserOpenApi(): void {
           },
         },
       },
+      404: { description: "Không tìm thấy người dùng" },
+    },
+  });
+
+  // PUT /users/:id/sites
+  openapiRegistry.registerPath({
+    method: "put",
+    path: "/users/{id}/sites",
+    tags: ["Users"],
+    summary: "Phân công danh sách công trường cho người dùng (Admin)",
+    security: [{ BearerAuth: [] }],
+    request: {
+      params: userIdParamSchema,
+      body: {
+        content: {
+          "application/json": { schema: assignUserSitesSchema },
+        },
+      },
+    },
+    responses: {
+      200: {
+        description: "Cập nhật công trường thành công",
+        content: {
+          "application/json": {
+            schema: z.object({
+              success: z.boolean().openapi({ example: true }),
+              data: z.object({
+                id: z.string().uuid(),
+                siteIds: z.array(z.string().uuid()),
+              }),
+            }),
+          },
+        },
+      },
+      403: { description: "Chỉ Quản trị viên mới có quyền phân công công trường" },
       404: { description: "Không tìm thấy người dùng" },
     },
   });
@@ -389,7 +425,7 @@ export function registerUserOpenApi(): void {
               data: z.array(
                 z.object({
                   id: z.string().uuid(),
-                  userAgent: z.string().nullable(),
+                  deviceName: z.string().nullable(),
                   ipAddress: z.string().nullable(),
                   createdAt: z.string().datetime(),
                   expiresAt: z.string().datetime(),
@@ -400,6 +436,41 @@ export function registerUserOpenApi(): void {
         },
       },
       403: { description: "Không có quyền USER_READ" },
+      404: { description: "Không tìm thấy người dùng" },
+    },
+  });
+
+  // PUT /users/:id/sites
+  openapiRegistry.registerPath({
+    method: "put",
+    path: "/users/{id}/sites",
+    tags: ["Users"],
+    summary: "Phân công danh sách công trường cho người dùng (Admin)",
+    security: [{ BearerAuth: [] }],
+    request: {
+      params: userIdParamSchema,
+      body: {
+        content: {
+          "application/json": { schema: assignUserSitesSchema },
+        },
+      },
+    },
+    responses: {
+      200: {
+        description: "Cập nhật công trường thành công",
+        content: {
+          "application/json": {
+            schema: z.object({
+              success: z.boolean().openapi({ example: true }),
+              data: z.object({
+                id: z.string().uuid(),
+                siteIds: z.array(z.string().uuid()),
+              }),
+            }),
+          },
+        },
+      },
+      403: { description: "Chỉ Quản trị viên mới có quyền phân công công trường" },
       404: { description: "Không tìm thấy người dùng" },
     },
   });
@@ -428,6 +499,41 @@ export function registerUserOpenApi(): void {
       },
       403: { description: "Không có quyền USER_UPDATE" },
       404: { description: "Không tìm thấy người dùng hoặc phiên đăng nhập" },
+    },
+  });
+
+  // PUT /users/:id/sites
+  openapiRegistry.registerPath({
+    method: "put",
+    path: "/users/{id}/sites",
+    tags: ["Users"],
+    summary: "Phân công danh sách công trường cho người dùng (Admin)",
+    security: [{ BearerAuth: [] }],
+    request: {
+      params: userIdParamSchema,
+      body: {
+        content: {
+          "application/json": { schema: assignUserSitesSchema },
+        },
+      },
+    },
+    responses: {
+      200: {
+        description: "Cập nhật công trường thành công",
+        content: {
+          "application/json": {
+            schema: z.object({
+              success: z.boolean().openapi({ example: true }),
+              data: z.object({
+                id: z.string().uuid(),
+                siteIds: z.array(z.string().uuid()),
+              }),
+            }),
+          },
+        },
+      },
+      403: { description: "Chỉ Quản trị viên mới có quyền phân công công trường" },
+      404: { description: "Không tìm thấy người dùng" },
     },
   });
 
@@ -478,11 +584,8 @@ export function registerUserOpenApi(): void {
                 z.object({
                   id: z.string().uuid(),
                   deviceName: z.string().nullable(),
-                  deviceType: z.string().nullable(),
-                  os: z.string().nullable(),
-                  browser: z.string().nullable(),
                   ipAddress: z.string().nullable(),
-                  lastActiveAt: z.string().datetime().nullable(),
+                  lastLoginAt: z.string().datetime(),
                   createdAt: z.string().datetime(),
                 }),
               ),
@@ -491,6 +594,41 @@ export function registerUserOpenApi(): void {
         },
       },
       403: { description: "Không có quyền USER_READ" },
+      404: { description: "Không tìm thấy người dùng" },
+    },
+  });
+
+  // PUT /users/:id/sites
+  openapiRegistry.registerPath({
+    method: "put",
+    path: "/users/{id}/sites",
+    tags: ["Users"],
+    summary: "Phân công danh sách công trường cho người dùng (Admin)",
+    security: [{ BearerAuth: [] }],
+    request: {
+      params: userIdParamSchema,
+      body: {
+        content: {
+          "application/json": { schema: assignUserSitesSchema },
+        },
+      },
+    },
+    responses: {
+      200: {
+        description: "Cập nhật công trường thành công",
+        content: {
+          "application/json": {
+            schema: z.object({
+              success: z.boolean().openapi({ example: true }),
+              data: z.object({
+                id: z.string().uuid(),
+                siteIds: z.array(z.string().uuid()),
+              }),
+            }),
+          },
+        },
+      },
+      403: { description: "Chỉ Quản trị viên mới có quyền phân công công trường" },
       404: { description: "Không tìm thấy người dùng" },
     },
   });

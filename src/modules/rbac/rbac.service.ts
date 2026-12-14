@@ -9,6 +9,7 @@ import {
   AuditLogQueryDto,
 } from "./rbac.dto";
 import { permissionCacheService } from "../../common/services/permission-cache.service";
+import { tokenRevocationService } from "../../common/services/token-revocation.service";
 import { ROLES } from "../../common/constants/role.constant";
 import { PERMISSIONS } from "../../common/constants/permission.constant";
 import {
@@ -74,11 +75,15 @@ export class RbacService {
       );
     }
 
-    if (data.permissionIds && data.permissionIds.length > 0) {
+    const uniquePermissionIds = data.permissionIds
+      ? Array.from(new Set(data.permissionIds))
+      : undefined;
+
+    if (uniquePermissionIds && uniquePermissionIds.length > 0) {
       const validPermissions = await this.repository.findPermissionsByIds(
-        data.permissionIds,
+        uniquePermissionIds,
       );
-      if (validPermissions.length !== data.permissionIds.length) {
+      if (validPermissions.length !== uniquePermissionIds.length) {
         throw new AppError(
           "One or more permission IDs are invalid",
           400,
@@ -123,7 +128,10 @@ export class RbacService {
       }
     }
 
-    const role = await this.repository.createRole(data);
+    const role = await this.repository.createRole({
+      ...data,
+      permissionIds: uniquePermissionIds,
+    });
 
     await this.repository.createAuditLog({
       actorId: context?.actorId,
@@ -133,7 +141,7 @@ export class RbacService {
       details: {
         name: role.name,
         description: role.description,
-        permissionsCount: data.permissionIds?.length || 0,
+        permissionsCount: uniquePermissionIds?.length || 0,
       },
       ipAddress: context?.ipAddress,
       userAgent: context?.userAgent,
@@ -148,6 +156,36 @@ export class RbacService {
     context?: { actorId?: string; ipAddress?: string; userAgent?: string },
   ) {
     const role = await this.findRoleById(id);
+
+    if (context?.actorId) {
+      const actor = await this.findUserForRoleCheck(context.actorId);
+      const isActorAdmin = actor?.role?.name === ROLES.ADMIN;
+      if (!isActorAdmin) {
+        if (role.isSystem || role.name === ROLES.ADMIN) {
+          throw new AppError(
+            "Chỉ Quản trị viên (Admin) mới có quyền chỉnh sửa vai trò hệ thống",
+            403,
+            ERROR_CODE.FORBIDDEN,
+          );
+        }
+        const actorPermissions = actor?.roleId
+          ? await permissionCacheService.getRolePermissions(actor.roleId)
+          : new Set<string>();
+        const rolePermissions = Array.isArray(role.permissions)
+          ? role.permissions
+          : [];
+        const hasHigherPerm = rolePermissions.some(
+          (p: { name?: string }) => p.name && !actorPermissions.has(p.name),
+        );
+        if (hasHigherPerm) {
+          throw new AppError(
+            "Bạn không thể chỉnh sửa vai trò chứa quyền vượt quá tập quyền hiện có của bạn",
+            403,
+            ERROR_CODE.FORBIDDEN,
+          );
+        }
+      }
+    }
 
     if (data.name && data.name !== role.name) {
       if (role.isSystem) {
@@ -201,6 +239,29 @@ export class RbacService {
       );
     }
 
+    if (context?.actorId) {
+      const actor = await this.findUserForRoleCheck(context.actorId);
+      const isActorAdmin = actor?.role?.name === ROLES.ADMIN;
+      if (!isActorAdmin) {
+        const actorPermissions = actor?.roleId
+          ? await permissionCacheService.getRolePermissions(actor.roleId)
+          : new Set<string>();
+        const rolePermissions = Array.isArray(role.permissions)
+          ? role.permissions
+          : [];
+        const hasHigherPerm = rolePermissions.some(
+          (p: { name?: string }) => p.name && !actorPermissions.has(p.name),
+        );
+        if (hasHigherPerm) {
+          throw new AppError(
+            "Bạn không thể xóa vai trò chứa quyền vượt quá tập quyền hiện có của bạn",
+            403,
+            ERROR_CODE.FORBIDDEN,
+          );
+        }
+      }
+    }
+
     if (role.userCount > 0) {
       throw new AppError(
         `Cannot delete role '${role.name}' because it currently has ${role.userCount} assigned users. Reassign users first.`,
@@ -237,12 +298,13 @@ export class RbacService {
     context?: { actorId?: string; ipAddress?: string; userAgent?: string },
   ) {
     const role = await this.findRoleById(roleId);
+    const uniquePermissionIds = Array.from(new Set(permissionIds));
 
     const validPermissions =
-      permissionIds.length > 0
-        ? await this.repository.findPermissionsByIds(permissionIds)
+      uniquePermissionIds.length > 0
+        ? await this.repository.findPermissionsByIds(uniquePermissionIds)
         : [];
-    if (validPermissions.length !== permissionIds.length) {
+    if (validPermissions.length !== uniquePermissionIds.length) {
       throw new AppError(
         "One or more permission IDs are invalid",
         400,
@@ -254,10 +316,12 @@ export class RbacService {
       const actor = await this.findUserForRoleCheck(context.actorId);
       const isActorAdmin = actor?.role?.name === ROLES.ADMIN;
 
-      // 1. Anti-privilege escalation: Only ADMIN can modify permissions of the ADMIN role
-      if (role.name === ROLES.ADMIN && !isActorAdmin) {
+      // 1. Anti-privilege escalation: Only ADMIN can modify permissions of system roles or ADMIN role
+      if ((role.name === ROLES.ADMIN || role.isSystem) && !isActorAdmin) {
         throw new AppError(
-          "Chỉ Quản trị viên (Admin) mới có quyền chỉnh sửa quyền của vai trò Quản trị viên",
+          role.name === ROLES.ADMIN
+            ? "Chỉ Quản trị viên (Admin) mới có quyền chỉnh sửa quyền của vai trò Quản trị viên"
+            : "Chỉ Quản trị viên (Admin) mới có quyền chỉnh sửa quyền của vai trò hệ thống",
           403,
           ERROR_CODE.FORBIDDEN,
         );
@@ -309,8 +373,8 @@ export class RbacService {
     if (role.name === ROLES.ADMIN) {
       const assignPermId = await this.getRolePermissionAssignId();
       if (
-        permissionIds.length === 0 ||
-        (assignPermId && !permissionIds.includes(assignPermId))
+        uniquePermissionIds.length === 0 ||
+        (assignPermId && !uniquePermissionIds.includes(assignPermId))
       ) {
         throw new AppError(
           "Security Violation: Cannot revoke ROLE_PERMISSION_ASSIGN permission from the ADMIN role.",
@@ -320,8 +384,9 @@ export class RbacService {
       }
     }
 
-    await this.repository.syncRolePermissions(roleId, permissionIds);
+    await this.repository.syncRolePermissions(roleId, uniquePermissionIds);
     permissionCacheService.invalidateRole(roleId);
+    await tokenRevocationService.revokeRoleAccess(roleId);
 
     await this.repository.createAuditLog({
       actorId: context?.actorId,
@@ -331,7 +396,7 @@ export class RbacService {
       details: {
         roleName: role.name,
         previousCount: role.permissions.length,
-        newCount: permissionIds.length,
+        newCount: uniquePermissionIds.length,
       },
       ipAddress: context?.ipAddress,
       userAgent: context?.userAgent,
@@ -351,10 +416,12 @@ export class RbacService {
       const actor = await this.findUserForRoleCheck(context.actorId);
       const isActorAdmin = actor?.role?.name === ROLES.ADMIN;
 
-      // Anti-privilege escalation: ADMIN role can only be modified by an ADMIN
-      if (role.name === ROLES.ADMIN && !isActorAdmin) {
+      // Anti-privilege escalation: System roles & ADMIN role can only be modified by an ADMIN
+      if ((role.name === ROLES.ADMIN || role.isSystem) && !isActorAdmin) {
         throw new AppError(
-          "Chỉ Quản trị viên (Admin) mới có quyền chỉnh sửa quyền của vai trò Quản trị viên",
+          role.name === ROLES.ADMIN
+            ? "Chỉ Quản trị viên (Admin) mới có quyền chỉnh sửa quyền của vai trò Quản trị viên"
+            : "Chỉ Quản trị viên (Admin) mới có quyền chỉnh sửa quyền của vai trò hệ thống",
           403,
           ERROR_CODE.FORBIDDEN,
         );
@@ -384,6 +451,7 @@ export class RbacService {
 
     await this.repository.removePermissionFromRole(roleId, permissionId);
     permissionCacheService.invalidateRole(roleId);
+    await tokenRevocationService.revokeRoleAccess(roleId);
 
     await this.repository.createAuditLog({
       actorId: context?.actorId,
@@ -426,23 +494,13 @@ export class RbacService {
       targetPermissions.has(PERMISSIONS.ROLE_PERMISSION_ASSIGN);
     const isCurrentAdminRole = currentUser.role?.name === ROLES.ADMIN;
 
-    // SEC-05 Fix: Privilege escalation & vertical hierarchy guard
-    // Chỉ người dùng mang vai trò thực tế ADMIN (actor.role.name === ROLES.ADMIN)
-    // mới có quyền cấp vai trò Quản trị viên (hoặc vai trò có quyền phân quyền) cho người dùng khác,
-    // đồng thời mới có quyền thay đổi hoặc hạ vai trò của một tài khoản ADMIN hiện tại.
-    if (isTargetAdmin || isCurrentAdminRole) {
-      if (!context?.actorId) {
-        throw new AppError(
-          isCurrentAdminRole && !isTargetAdmin
-            ? "Chỉ Quản trị viên (Admin) mới có quyền thay đổi hoặc hạ vai trò của Quản trị viên"
-            : "Chỉ Quản trị viên (Admin) mới có quyền cấp vai trò Quản trị viên cho người dùng",
-          403,
-          ERROR_CODE.FORBIDDEN,
-        );
-      }
-      const actor = await this.findUserForRoleCheck(context.actorId);
-      const isActorAdmin = actor?.role?.name === ROLES.ADMIN;
+    const actor = context?.actorId
+      ? await this.findUserForRoleCheck(context.actorId)
+      : null;
+    const isActorAdmin = actor?.role?.name === ROLES.ADMIN;
 
+    // SEC-05 Fix: Privilege escalation & vertical hierarchy guard
+    if (isTargetAdmin || isCurrentAdminRole) {
       if (!isActorAdmin) {
         throw new AppError(
           isCurrentAdminRole && !isTargetAdmin
@@ -451,6 +509,43 @@ export class RbacService {
           403,
           ERROR_CODE.FORBIDDEN,
         );
+      }
+    }
+
+    // P0-02 Fix: Non-admin actors must satisfy shared-site access & permission subset validation
+    if (actor && !isActorAdmin) {
+      if (Array.isArray(actor.siteIds)) {
+        const targetSites: string[] = Array.isArray(currentUser.siteIds)
+          ? currentUser.siteIds
+          : [];
+        const hasSharedSite =
+          actor.siteIds.length > 0 &&
+          targetSites.some((sid: string) => actor.siteIds.includes(sid));
+        if (!hasSharedSite) {
+          throw new AppError(
+            "Bạn không có quyền gán vai trò cho người dùng ngoài công trường được phân công",
+            403,
+            ERROR_CODE.FORBIDDEN,
+          );
+        }
+      }
+
+      if (targetPermissions.size > 0) {
+        const actorPermissions = actor.roleId
+          ? await permissionCacheService
+              .getRolePermissions(actor.roleId)
+              .catch(() => new Set<string>())
+          : new Set<string>();
+        const unauthorizedPerms = Array.from(targetPermissions).filter(
+          (perm) => !actorPermissions.has(perm),
+        );
+        if (unauthorizedPerms.length > 0) {
+          throw new AppError(
+            "Bạn không thể gán vai trò chứa quyền vượt quá tập quyền hiện có của bạn (Subset Validation)",
+            403,
+            ERROR_CODE.FORBIDDEN,
+          );
+        }
       }
     }
 
@@ -484,6 +579,11 @@ export class RbacService {
     }
     permissionCacheService.invalidateRole(user.roleId);
     permissionCacheService.invalidateUser(userId);
+    if (oldRoleId !== targetRole.id) {
+      await tokenRevocationService.revokeUserAccess(userId, {
+        revokeSessions: false,
+      });
+    }
 
     await this.repository.createAuditLog({
       actorId: context?.actorId,

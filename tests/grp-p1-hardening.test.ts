@@ -18,6 +18,7 @@ describe("GRP-P1-03 & GRP-P1-04: Identity hardening, queue isolation & constants
     JWT_ACCESS_PRIVATE_KEY_PATH: "./keys/private.key.pem",
     JWT_ACCESS_SECRET: "a".repeat(32),
     JWT_REFRESH_SECRET: "b".repeat(32),
+    JWT_TEMP_SECRET: "t".repeat(32),
     ENCRYPTION_KEY: "c".repeat(32),
     GOOGLE_OAUTH_ALLOWED_REDIRECT_URIS: "https://fe-ppe.vercel.app/auth/callback",
     CORS_ALLOWED_ORIGINS: "https://fe-ppe.vercel.app",

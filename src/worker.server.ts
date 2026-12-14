@@ -153,4 +153,12 @@ if (process.env.NODE_ENV !== "test") {
 
   process.on("SIGTERM", () => handleWorkerShutdown("SIGTERM"));
   process.on("SIGINT", () => handleWorkerShutdown("SIGINT"));
+  process.on("unhandledRejection", (reason) => {
+    console.error("[Worker Server] Unhandled Promise Rejection:", reason);
+    void handleWorkerShutdown("UNHANDLED_REJECTION");
+  });
+  process.on("uncaughtException", (err) => {
+    console.error("[Worker Server] Uncaught Exception:", err);
+    void handleWorkerShutdown("UNCAUGHT_EXCEPTION");
+  });
 }

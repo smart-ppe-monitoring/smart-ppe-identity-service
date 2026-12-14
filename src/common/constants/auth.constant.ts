@@ -14,3 +14,8 @@ export type AuthProvider = keyof typeof AUTH_PROVIDER;
 export const GOOGLE_OAUTH_DEFAULT_DEV_REDIRECT_URI = "http://localhost:5173/auth/callback" as const;
 
 export const DEFAULT_TWO_FACTOR_ISSUER = "Smart PPE Monitoring" as const;
+
+export const AUTH_REVOCATION_REDIS_KEYS = {
+  USER_PREFIX: "auth:revoked_before:",
+  ROLE_PREFIX: "auth:role_revoked_before:",
+} as const;
