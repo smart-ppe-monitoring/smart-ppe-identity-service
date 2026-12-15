@@ -9,17 +9,17 @@ import { tokenRevocationService } from "../common/services/token-revocation.serv
 import { JWT_PURPOSE, JWT_ALGORITHM } from "../common/constants/jwt.constant";
 
 export function extractTokenFromRequest(req: Request): string | undefined {
-  let token = req.cookies?.accessToken;
+  let token: string | undefined;
+  const authHeader = req.headers?.authorization;
+  if (authHeader && authHeader.startsWith("Bearer ")) {
+    token = authHeader.split(" ")[1];
+  }
   if (!token) {
-    const authHeader = req.headers?.authorization;
-    if (authHeader && authHeader.startsWith("Bearer ")) {
-      token = authHeader.split(" ")[1];
-    }
+    token = req.cookies?.accessToken;
   }
 
   // Chống rò rỉ JWT qua Query String:
-  // Chỉ cho phép nhận token/ticket qua query string cho các endpoint SSE (/stream) hoặc direct download (/download)
-  // (tránh bị lưu trong proxy log, web server log và browser history).
+  // Chỉ cho phép nhận token/ticket qua query string cho endpoint SSE (/stream) hoặc direct download (/download)
   const cleanPath = (
     (req.baseUrl || "") + (req.path || req.originalUrl || "")
   ).split("?")[0];
@@ -46,8 +46,11 @@ export async function authMiddleware(
   const isAllowedQueryTokenEndpoint =
     cleanPath.endsWith("/stream") || cleanPath.endsWith("/download");
 
-  // Chặn hoàn toàn việc nhận ?token= ở các API thông thường
-  if (!isAllowedQueryTokenEndpoint && req.query?.token) {
+  // Chặn hoàn toàn việc nhận ?token= / ?ticket= / ?access_token= ở các API thông thường
+  if (
+    !isAllowedQueryTokenEndpoint &&
+    (req.query?.token || req.query?.ticket || req.query?.access_token)
+  ) {
     next(
       new AppError(
         "Không được phép truyền token xác thực qua query string trên API thông thường để tránh rò rỉ qua log và browser history",
@@ -197,11 +200,16 @@ export async function authMiddleware(
     const userSiteId =
       userSiteIds.length > 0 ? userSiteIds[0] : null;
 
-    if (payload.purpose !== JWT_PURPOSE.SSE_STREAM_TICKET) {
+    const effectiveRoleId = userState.roleId || payload.roleId;
+    if (
+      payload.purpose !== JWT_PURPOSE.SSE_STREAM_TICKET &&
+      effectiveRoleId &&
+      effectiveRoleId !== payload.roleId
+    ) {
       const isRevokedForCurrentRole =
         await tokenRevocationService.isTokenRevoked({
           userId: payload.id,
-          roleId: userState.roleId || payload.roleId,
+          roleId: effectiveRoleId,
           iat: payload.iat,
         });
       if (isRevokedForCurrentRole) {

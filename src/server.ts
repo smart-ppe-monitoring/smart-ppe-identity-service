@@ -83,12 +83,15 @@ async function handleShutdown(signal: string) {
   forceExitTimer.unref();
 
   try {
-    // 1. Close idle HTTP connections to avoid hanging server.close()
+    // 1. Đóng toàn bộ SSE connections trước để server.close() không bị deadlock bởi keep-alive streams
+    await sseManagerService.close();
+
+    // 2. Close idle HTTP connections to avoid hanging server.close()
     if (typeof server.closeIdleConnections === "function") {
       server.closeIdleConnections();
     }
 
-    // 2. Stop accepting new HTTP requests and wait for HTTP server to finish active requests
+    // 3. Stop accepting new HTTP requests and wait for HTTP server to finish active requests
     await new Promise<void>((resolve) => {
       server.close((err) => {
         if (err) {
@@ -103,7 +106,7 @@ async function handleShutdown(signal: string) {
       });
     });
 
-    // 3. Stop background BullMQ workers, outbox worker and email workers safely
+    // 4. Stop background BullMQ workers, outbox worker and email workers safely
     await Promise.allSettled([
       emailWorker.stop(),
       webhookWorker.stop(),
@@ -113,8 +116,7 @@ async function handleShutdown(signal: string) {
     ]);
     console.log("[Server] BullMQ & background workers stopped.");
 
-    // 4. Close BullMQ queues, SSE streams, EventBus & Redis connections
-    await sseManagerService.close();
+    // 5. Close BullMQ queues, EventBus & Redis connections
     await webhookQueue.close();
     await cronQueue.close();
     await eventBus.close();

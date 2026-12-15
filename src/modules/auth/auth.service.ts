@@ -36,7 +36,10 @@ import {
   LinkSocialAccountDto,
   SocialAccountDto,
 } from "./auth.dto";
-import { MailService, mailService } from "../../common/services/mail.service";
+import {
+  MailService,
+  mailService as singletonMailService,
+} from "../../common/services/mail.service";
 import { R2Service } from "../../common/services/r2.service";
 import { ROLES } from "../../common/constants/role.constant";
 import { PERMISSIONS } from "../../common/constants/permission.constant";
@@ -124,7 +127,7 @@ export class AuthService {
     eventBusService?: EventBusService,
   ) {
     this.repository = repository || new AuthRepository();
-    this.mailService = mailService || new MailService();
+    this.mailService = mailService || singletonMailService;
     this.r2Service = r2Service || new R2Service();
     this.twoFactorService =
       twoFactorService ||
@@ -172,6 +175,50 @@ export class AuthService {
     if (key) {
       this.r2Service.deleteFile(key).catch(() => {});
     }
+  }
+
+  private isValidAvatarMagicBytes(buf: Buffer): boolean {
+    if (!Buffer.isBuffer(buf) || buf.length < 3) return false;
+    // JPEG: FF D8 FF
+    if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return true;
+    // PNG: 89 50 4E 47 0D 0A 1A 0A
+    if (
+      buf.length >= 8 &&
+      buf[0] === 0x89 &&
+      buf[1] === 0x50 &&
+      buf[2] === 0x4e &&
+      buf[3] === 0x47 &&
+      buf[4] === 0x0d &&
+      buf[5] === 0x0a &&
+      buf[6] === 0x1a &&
+      buf[7] === 0x0a
+    ) {
+      return true;
+    }
+    // GIF: GIF87a / GIF89a
+    if (buf.length >= 6) {
+      const hdr6 = buf.subarray(0, 6).toString("ascii");
+      if (hdr6 === "GIF87a" || hdr6 === "GIF89a") return true;
+    }
+    // WEBP: RIFF....WEBP
+    if (
+      buf.length >= 12 &&
+      buf.subarray(0, 4).toString("ascii") === "RIFF" &&
+      buf.subarray(8, 12).toString("ascii") === "WEBP"
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  private async resolveAvatarDisplayUrl(
+    url: string | null | undefined,
+  ): Promise<string | null> {
+    if (!url) return null;
+    if (typeof (this.r2Service as any)?.resolveAvatarDisplayUrl === "function") {
+      return (this.r2Service as any).resolveAvatarDisplayUrl(url);
+    }
+    return url;
   }
 
   private assertAccountNotLocked(lockedUntil?: Date | null): void {
@@ -445,7 +492,7 @@ export class AuthService {
             });
         }
 
-        notificationDispatcher
+        this.dispatcher
           .notify(
             user.id,
             NOTIFICATION_TYPE.ALERT,
@@ -1076,11 +1123,13 @@ export class AuthService {
     const userSiteIds = Array.isArray((user as any).siteIds) ? (user as any).siteIds : [];
     const userSiteId = userSiteIds.length > 0 ? userSiteIds[0] : null;
 
+    const displayAvatarUrl = await this.resolveAvatarDisplayUrl(user.avatarUrl);
+
     return {
       id: user.id,
       email: user.email,
       fullName: user.fullName,
-      avatarUrl: user.avatarUrl,
+      avatarUrl: displayAvatarUrl,
       phoneNumber: user.phoneNumber,
       role: user.role.name,
       roleId: user.roleId,
@@ -1088,6 +1137,8 @@ export class AuthService {
       siteIds: userSiteIds,
       permissions,
       isActive: user.isActive,
+      emailVerifiedAt: (user as any).emailVerifiedAt ?? null,
+      hasPassword: Boolean((user as any).password),
       twoFactorEnabled: user.twoFactorEnabled,
       mustChangePassword: user.mustChangePassword ?? false,
       createdAt: user.createdAt,
@@ -1205,7 +1256,7 @@ export class AuthService {
       verificationToken.id,
     );
 
-    notificationDispatcher
+    this.dispatcher
       .notify(
         verificationToken.userId,
         NOTIFICATION_TYPE.SUCCESS,
@@ -1250,6 +1301,9 @@ export class AuthService {
     // SEC-09 Fix: Nếu người dùng cập nhật avatarUrl trỏ tới R2/MinIO bucket của hệ thống,
     // bắt buộc URL phải trỏ tới thư mục của chính user (avatars/${userId}/).
     // Tuyệt đối không cho phép gán avatarUrl trỏ tới tệp của người dùng khác.
+    const oldOwnedKey = this.resolveOwnedAvatarKey(user.avatarUrl, userId).key;
+    let newOwnedKey: string | null = null;
+
     if (updatePayload.avatarUrl) {
       const { managed, key } = this.resolveOwnedAvatarKey(
         updatePayload.avatarUrl,
@@ -1262,12 +1316,35 @@ export class AuthService {
           ERROR_CODE.FORBIDDEN,
         );
       }
+      if (managed && key) {
+        newOwnedKey = key;
+        updatePayload.avatarUrl = this.r2Service.getPublicUrl(key);
+      }
     }
 
     await this.repository.updateProfile(userId, updatePayload);
 
-    if (isClearingAvatar) {
-      this.deleteOwnedAvatar(user.avatarUrl, userId);
+    if (
+      (isClearingAvatar ||
+        (updatePayload.avatarUrl !== undefined &&
+          updatePayload.avatarUrl !== user.avatarUrl)) &&
+      oldOwnedKey &&
+      oldOwnedKey !== newOwnedKey
+    ) {
+      this.r2Service.deleteFile(oldOwnedKey).catch(() => {});
+    }
+
+    if (typeof (this.repository as any)?.createAuditLog === "function") {
+      await this.repository.createAuditLog({
+        actorId: userId,
+        action: AUDIT_ACTION.UPDATE_USER,
+        targetType: AUDIT_TARGET_TYPE.USER,
+        targetId: userId,
+        details: {
+          source: "SELF_PROFILE_UPDATE",
+          updatedFields: Object.keys(updatePayload),
+        },
+      });
     }
 
     integrationService
@@ -1293,7 +1370,7 @@ export class AuthService {
         ),
       );
 
-    notificationDispatcher
+    this.dispatcher
       .notify(
         userId,
         NOTIFICATION_TYPE.INFO,
@@ -1381,7 +1458,7 @@ export class AuthService {
       });
     }
 
-    notificationDispatcher
+    this.dispatcher
       .notify(
         userId,
         NOTIFICATION_TYPE.WARNING,
@@ -1513,7 +1590,7 @@ export class AuthService {
       });
     }
 
-    notificationDispatcher
+    this.dispatcher
       .notify(
         resetToken.userId,
         NOTIFICATION_TYPE.WARNING,
@@ -1604,7 +1681,7 @@ export class AuthService {
     }
 
     // Test/Legacy compatibility fallback: nếu mailService được mock tùy biến
-    if (this.mailService && (this.mailService as any) !== mailService) {
+    if (this.mailService && (this.mailService as any) !== singletonMailService) {
       try {
         await this.mailService.sendVerificationEmail(
           user.email,
@@ -1643,6 +1720,15 @@ export class AuthService {
       throw new AppError("Session not found", 404, ERROR_CODE.NOT_FOUND);
     }
     await this.repository.deleteSessionById(userId, sessionId);
+    if (typeof (this.repository as any)?.createAuditLog === "function") {
+      await this.repository.createAuditLog({
+        actorId: userId,
+        action: AUDIT_ACTION.REVOKE_USER_SESSION,
+        targetType: AUDIT_TARGET_TYPE.USER,
+        targetId: userId,
+        details: { sessionId, selfService: true },
+      });
+    }
   }
 
   async revokeAllOtherSessions(userId: string, currentToken?: string) {
@@ -1650,11 +1736,20 @@ export class AuthService {
       typeof currentToken === "string" && currentToken.trim().length > 0
         ? currentToken.trim()
         : undefined;
-    await this.repository.revokeOtherSessions(userId, normalizedToken);
+    const res = await this.repository.revokeOtherSessions(userId, normalizedToken);
+    if (typeof (this.repository as any)?.createAuditLog === "function") {
+      await this.repository.createAuditLog({
+        actorId: userId,
+        action: AUDIT_ACTION.REVOKE_ALL_USER_SESSIONS,
+        targetType: AUDIT_TARGET_TYPE.USER,
+        targetId: userId,
+        details: { revokedCount: res?.count ?? 0, selfService: true },
+      });
+    }
   }
 
   /**
-   * Bước 1: Tạo presigned PUT URL để client upload avatar trực tiếp lên R2.
+   * Bước 1: Tạo presigned PUT URL để client upload avatar trực tiếp lên R2/MinIO.
    * Client cần crop ảnh trước khi upload (server không xử lý ảnh).
    */
   async getAvatarUploadUrl(
@@ -1666,12 +1761,23 @@ export class AuthService {
       throw new AppError("User not found", 404, ERROR_CODE.NOT_FOUND);
     }
 
+    const maxBytes = (r2Config.avatarMaxFileSizeMb || 5) * 1024 * 1024;
+    if (data.fileSize !== undefined && data.fileSize > maxBytes) {
+      throw new AppError(
+        `Kích thước ảnh đại diện tối đa ${r2Config.avatarMaxFileSizeMb || 5}MB`,
+        400,
+        ERROR_CODE.VALIDATION_ERROR,
+      );
+    }
+
     const ext = data.contentType.split("/")[1] ?? "webp";
     const key = `avatars/${userId}/${Date.now()}.${ext}`;
 
     const uploadUrl = await this.r2Service.getPresignedUploadUrl(
       key,
       data.contentType,
+      r2Config.presignedUrlExpiresIn,
+      data.fileSize,
     );
     const publicUrl = this.r2Service.getPublicUrl(key);
 
@@ -1684,7 +1790,7 @@ export class AuthService {
   }
 
   /**
-   * Bước 2: Sau khi client upload xong, xác nhận key và lưu avatar_url vào DB.
+   * Bước 2: Sau khi client upload xong, xác nhận tệp trên Storage (size + magic bytes) và lưu avatar_url vào DB.
    * Nếu user đã có avatar cũ trên R2, xóa file cũ đi.
    */
   async confirmAvatarUpload(
@@ -1702,15 +1808,47 @@ export class AuthService {
       throw new AppError("Invalid avatar key", 403, ERROR_CODE.FORBIDDEN);
     }
 
+    const maxBytes = (r2Config.avatarMaxFileSizeMb || 5) * 1024 * 1024;
+    if (typeof (this.r2Service as any)?.headObject === "function") {
+      const head = await (this.r2Service as any).headObject(data.key);
+      if (!head) {
+        throw new AppError(
+          "Không tìm thấy tệp ảnh đại diện trên kho lưu trữ",
+          400,
+          ERROR_CODE.VALIDATION_ERROR,
+        );
+      }
+      if (!head.contentLength || head.contentLength <= 0 || head.contentLength > maxBytes) {
+        await this.r2Service.deleteFile(data.key).catch(() => {});
+        throw new AppError(
+          `Kích thước ảnh đại diện phải lớn hơn 0 và không vượt quá ${r2Config.avatarMaxFileSizeMb || 5}MB`,
+          400,
+          ERROR_CODE.VALIDATION_ERROR,
+        );
+      }
+    }
+
+    if (typeof (this.r2Service as any)?.readObjectPrefix === "function") {
+      const prefixBytes = await (this.r2Service as any).readObjectPrefix(data.key, 64);
+      if (!this.isValidAvatarMagicBytes(prefixBytes)) {
+        await this.r2Service.deleteFile(data.key).catch(() => {});
+        throw new AppError(
+          "Nội dung tệp tải lên không phải ảnh hợp lệ (chỉ chấp nhận JPEG, PNG, WEBP, GIF)",
+          400,
+          ERROR_CODE.VALIDATION_ERROR,
+        );
+      }
+    }
+
     const newAvatarUrl = this.r2Service.getPublicUrl(data.key);
 
     // SEC-09: Chỉ lấy key cũ nếu hợp lệ và thuộc chính user (chặn avatarUrl bị đầu độc / path traversal)
     const oldKey = this.resolveOwnedAvatarKey(user.avatarUrl, userId).key;
 
-    // Cập nhật avatar_url vào DB
+    // Cập nhật avatar_url vào DB (URL chuẩn chưa ký)
     await this.repository.updateProfile(userId, { avatarUrl: newAvatarUrl });
 
-    notificationDispatcher
+    this.dispatcher
       .notify(
         userId,
         NOTIFICATION_TYPE.INFO,
@@ -1729,7 +1867,7 @@ export class AuthService {
       });
     }
 
-    return newAvatarUrl;
+    return (await this.resolveAvatarDisplayUrl(newAvatarUrl)) || newAvatarUrl;
   }
 
   async requestDeactivate(
@@ -1844,7 +1982,7 @@ export class AuthService {
     }
 
     // Test/Legacy compatibility fallback: nếu mailService được mock tùy biến
-    if (this.mailService && (this.mailService as any) !== mailService) {
+    if (this.mailService && (this.mailService as any) !== singletonMailService) {
       try {
         await this.mailService.sendAccountDeactivationEmail(
           user.email,
@@ -1935,8 +2073,9 @@ export class AuthService {
     // Dọn avatar R2 thuộc sở hữu của user (ngoài luồng chính)
     this.deleteOwnedAvatar(record.user.avatarUrl, record.userId);
 
-    // Xóa cache user để permission middleware lập tức chặn access token cũ
+    // Xóa cache user và thu hồi access token trên toàn bộ satellite services
     permissionCacheService.invalidateUser(record.userId);
+    await tokenRevocationService.revokeUserAccess(record.userId).catch(() => {});
 
     // Ghi audit log
     await this.repository.createAuditLog({

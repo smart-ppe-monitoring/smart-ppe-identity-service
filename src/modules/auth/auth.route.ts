@@ -147,12 +147,14 @@ router.delete(
 router.post(
   "/avatar/upload-url",
   authMiddleware,
+  authRateLimitMiddleware,
   validate(getAvatarUploadUrlSchema),
   controller.getAvatarUploadUrl,
 );
 router.post(
   "/avatar/confirm",
   authMiddleware,
+  authRateLimitMiddleware,
   validate(confirmAvatarUploadSchema),
   controller.confirmAvatarUpload,
 );

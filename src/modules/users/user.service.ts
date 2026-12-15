@@ -264,6 +264,23 @@ export class UserService {
     return [];
   }
 
+  private async resolveAvatarForUser<T extends { avatarUrl?: string | null }>(
+    user: T,
+  ): Promise<T> {
+    if (
+      !user ||
+      !user.avatarUrl ||
+      typeof (this.r2Service as any)?.resolveAvatarDisplayUrl !== "function"
+    ) {
+      return user;
+    }
+    const signedUrl = await (this.r2Service as any).resolveAvatarDisplayUrl(
+      user.avatarUrl,
+    );
+    if (!signedUrl || signedUrl === user.avatarUrl) return user;
+    return { ...user, avatarUrl: signedUrl };
+  }
+
   async findAll(
     query: UserQueryDto,
     currentUser?: {
@@ -346,6 +363,15 @@ export class UserService {
       };
     }
 
+    if (Array.isArray(result?.data) && result.data.length > 0) {
+      result = {
+        ...result,
+        data: await Promise.all(
+          result.data.map((u: any) => this.resolveAvatarForUser(u)),
+        ),
+      };
+    }
+
     return result;
   }
 
@@ -394,11 +420,11 @@ export class UserService {
           mustChangePassword,
           ...safeUser
         } = user as any;
-        return safeUser;
+        return this.resolveAvatarForUser(safeUser);
       }
     }
 
-    return user;
+    return this.resolveAvatarForUser(user);
   }
 
   async create(

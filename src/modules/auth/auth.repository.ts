@@ -36,10 +36,12 @@ export class AuthRepository {
       select: {
         id: true,
         email: true,
+        password: true,
         fullName: true,
         avatarUrl: true,
         phoneNumber: true,
         isActive: true,
+        emailVerifiedAt: true,
         twoFactorEnabled: true,
         mustChangePassword: true,
         createdAt: true,
@@ -805,6 +807,14 @@ export class AuthRepository {
       prisma.userSocial.deleteMany({
         where: { userId },
       }),
+      prisma.apiKey.updateMany({
+        where: { userId },
+        data: { isActive: false },
+      }),
+      prisma.webhookEndpoint.updateMany({
+        where: { userId },
+        data: { isActive: false },
+      }),
       prisma.verificationToken.delete({
         where: { id: tokenId },
       }),
@@ -896,20 +906,9 @@ export class AuthRepository {
           },
         });
       } else {
-        const latestSession = await tx.refreshToken.findFirst({
+        await tx.refreshToken.deleteMany({
           where: { userId },
-          orderBy: { createdAt: "desc" },
-          select: { id: true },
         });
-
-        if (latestSession) {
-          await tx.refreshToken.deleteMany({
-            where: {
-              userId,
-              id: { not: latestSession.id },
-            },
-          });
-        }
       }
 
       return user;
@@ -941,20 +940,9 @@ export class AuthRepository {
           },
         });
       } else {
-        const latestSession = await tx.refreshToken.findFirst({
+        await tx.refreshToken.deleteMany({
           where: { userId },
-          orderBy: { createdAt: "desc" },
-          select: { id: true },
         });
-
-        if (latestSession) {
-          await tx.refreshToken.deleteMany({
-            where: {
-              userId,
-              id: { not: latestSession.id },
-            },
-          });
-        }
       }
 
       return user;

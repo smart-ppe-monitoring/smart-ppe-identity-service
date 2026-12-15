@@ -112,7 +112,7 @@ export class EventBusService {
             delay: EVENT_BUS_CONSTANTS.DEFAULT_BACKOFF_DELAY_MS,
           },
           removeOnComplete: true,
-          removeOnFail: false,
+          removeOnFail: { count: 100 },
         },
       };
 
@@ -370,8 +370,33 @@ export class EventBusService {
     error: string,
     attempts: number,
   ): Promise<void> {
+    const sensitiveKeys = new Set([
+      "verifytoken",
+      "resettoken",
+      "deactivationtoken",
+      "otp",
+      "code",
+      "password",
+      "temppassword",
+      "secret",
+      "refreshtoken",
+      "twofactorcode",
+      "verificationcode",
+    ]);
+    const redactedPayload = (() => {
+      if (!envelope.payload || typeof envelope.payload !== "object") {
+        return envelope.payload;
+      }
+      const clone = { ...(envelope.payload as Record<string, unknown>) };
+      for (const key of Object.keys(clone)) {
+        if (sensitiveKeys.has(key.toLowerCase())) {
+          clone[key] = "[REDACTED]";
+        }
+      }
+      return clone;
+    })();
     const record: DlqRecord = {
-      envelope,
+      envelope: { ...envelope, payload: redactedPayload },
       error,
       failedAt: Date.now(),
       attempts,

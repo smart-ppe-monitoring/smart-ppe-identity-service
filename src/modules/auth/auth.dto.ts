@@ -26,6 +26,8 @@ export interface MeDto {
   siteIds: string[];
   permissions: string[];
   isActive: boolean;
+  emailVerifiedAt: Date | null;
+  hasPassword: boolean;
   twoFactorEnabled: boolean;
   mustChangePassword?: boolean;
   createdAt: Date;
@@ -75,6 +77,7 @@ export interface ResendVerificationDto {
 
 export interface GetAvatarUploadUrlDto {
   contentType: string;
+  fileSize?: number;
 }
 
 export interface GetAvatarUploadUrlResponseDto {

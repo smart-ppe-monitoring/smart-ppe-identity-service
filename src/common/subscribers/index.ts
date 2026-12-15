@@ -3,6 +3,7 @@ import { notificationSubscriber } from "./notification.subscriber";
 import { authCleanupSubscriber } from "./auth-cleanup.subscriber";
 import { storageCleanupSubscriber } from "./storage-cleanup.subscriber";
 import { webhookSubscriber } from "./webhook.subscriber";
+import { auditLogSubscriber } from "./audit-log.subscriber";
 
 let isRegistered = false;
 
@@ -17,6 +18,7 @@ export function registerAllSubscribers(): void {
   authCleanupSubscriber.register();
   storageCleanupSubscriber.register();
   webhookSubscriber.register();
+  auditLogSubscriber.register();
   isRegistered = true;
   console.log(
     "[EventBus] 🚀 All microservices event subscribers registered successfully",

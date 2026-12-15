@@ -59,11 +59,20 @@ export class EventBusWorker {
         );
       });
 
-      this.worker.on("failed", (job, err) => {
+      this.worker.on("failed", async (job, err) => {
         console.error(
           `[EventBusWorker] ❌ Event job [${job?.data?.name}] ID: ${job?.data?.id} failed:`,
           err.message,
         );
+        if (job?.data) {
+          const maxAttempts =
+            job.opts?.attempts ?? EVENT_BUS_CONSTANTS.DEFAULT_MAX_ATTEMPTS;
+          if (job.attemptsMade >= maxAttempts) {
+            await this.bus
+              .moveToDlq(job.data, err?.message || String(err), job.attemptsMade)
+              .catch(() => {});
+          }
+        }
       });
 
       console.log(

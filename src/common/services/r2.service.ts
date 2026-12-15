@@ -4,6 +4,7 @@ import {
   DeleteObjectsCommand,
   PutObjectCommand,
   GetObjectCommand,
+  HeadObjectCommand,
   ListObjectsV2Command,
   ListObjectsV2CommandOutput,
 } from "@aws-sdk/client-s3";
@@ -170,16 +171,107 @@ export class R2Service {
     key: string,
     contentType: string,
     expiresInSeconds: number = r2Config.presignedUrlExpiresIn,
+    contentLength?: number,
   ): Promise<string> {
     const command = new PutObjectCommand({
       Bucket: this.bucketName,
       Key: key,
       ContentType: contentType,
+      ...(typeof contentLength === "number" &&
+      Number.isFinite(contentLength) &&
+      contentLength > 0
+        ? { ContentLength: Math.floor(contentLength) }
+        : {}),
     });
 
     return getSignedUrl(this.presignClient, command, {
       expiresIn: expiresInSeconds,
     });
+  }
+
+  async headObject(
+    key: string,
+  ): Promise<{ contentLength: number; contentType?: string } | null> {
+    try {
+      const res = await this.client.send(
+        new HeadObjectCommand({
+          Bucket: this.bucketName,
+          Key: key,
+        }),
+      );
+      return {
+        contentLength: Number(res.ContentLength ?? 0),
+        contentType: res.ContentType,
+      };
+    } catch (err: any) {
+      if (
+        err?.name === "NotFound" ||
+        err?.$metadata?.httpStatusCode === 404
+      ) {
+        return null;
+      }
+      throw err;
+    }
+  }
+
+  async readObjectPrefix(key: string, bytes = 64): Promise<Buffer> {
+    const command = new GetObjectCommand({
+      Bucket: this.bucketName,
+      Key: key,
+      Range: `bytes=0-${Math.max(0, bytes - 1)}`,
+    });
+    const response = await this.client.send(command);
+    if (!response.Body) {
+      return Buffer.alloc(0);
+    }
+    if (typeof (response.Body as any).transformToByteArray === "function") {
+      const byteArray = await (response.Body as any).transformToByteArray();
+      return Buffer.from(byteArray);
+    }
+    const chunks: Buffer[] = [];
+    for await (const chunk of response.Body as any) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
+    return Buffer.concat(chunks);
+  }
+
+  extractManagedKey(url: string | null | undefined): string | null {
+    if (!url || typeof url !== "string") return null;
+    const cleanUrl = url.split(/[?#]/)[0];
+    const bases = Array.from(
+      new Set(
+        [
+          (r2Config.publicBaseUrl || "").trim().replace(/\/+$/, ""),
+          this.getPublicBaseUrl().trim().replace(/\/+$/, ""),
+        ].filter((b) => b.length > 0),
+      ),
+    );
+    const matchedBase = bases.find((b) => cleanUrl.startsWith(`${b}/`));
+    if (!matchedBase) return null;
+    const key = cleanUrl.slice(matchedBase.length + 1);
+    if (!key || /\.\.|\\|%2e|%2f|%5c/i.test(key)) {
+      return null;
+    }
+    return key;
+  }
+
+  async resolveAvatarDisplayUrl(
+    url: string | null | undefined,
+    expiresInSeconds = 3600,
+  ): Promise<string | null> {
+    if (!url) return null;
+    if (this.publicBaseUrlOverride.length > 0) {
+      return url;
+    }
+    const key = this.extractManagedKey(url);
+    if (!key || !key.startsWith("avatars/")) {
+      return url;
+    }
+    try {
+      return await this.getPresignedDownloadUrl(key, expiresInSeconds);
+    } catch {
+      return url;
+    }
   }
 
   /**

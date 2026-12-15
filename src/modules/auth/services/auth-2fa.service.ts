@@ -3,7 +3,7 @@ import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import { AuthRepository } from "../auth.repository";
 import { AppError } from "../../../common/errors/app-error";
-import { ERROR_CODE } from "../../../common/errors/error-code";
+import { ERROR_CODE, ErrorCode } from "../../../common/errors/error-code";
 import { jwtConfig } from "../../../config/jwt.config";
 import { envConfig } from "../../../config/env.config";
 import { jwtKeyService } from "../../../common/services/jwt-key.service";
@@ -193,6 +193,112 @@ export class Auth2FAService {
     return this.getRepo();
   }
 
+  private assertNotLockedOut(lockedUntil?: Date | null): void {
+    if (lockedUntil && lockedUntil > new Date()) {
+      const remainingMinutes = Math.max(
+        1,
+        Math.ceil((lockedUntil.getTime() - Date.now()) / (60 * 1000)),
+      );
+      throw new AppError(
+        `Tài khoản đã bị tạm khóa do nhập sai thông tin xác thực quá nhiều lần. Vui lòng thử lại sau ${remainingMinutes} phút hoặc đặt lại mật khẩu.`,
+        423,
+        ERROR_CODE.ACCOUNT_LOCKED,
+      );
+    }
+  }
+
+  private async recordFailedVerificationAttempt(
+    user: {
+      id: string;
+      failedLoginAttempts?: number | null;
+      lockedUntil?: Date | null;
+    },
+    options: {
+      errorCode: ErrorCode;
+      invalidMessage: string;
+      trigger: string;
+      metadata?: { ipAddress?: string; userAgent?: string };
+    },
+  ): Promise<never> {
+    const MAX_FAILED_ATTEMPTS = 5;
+    const LOCKOUT_DURATION_MS = 15 * 60 * 1000;
+    let nextAttempts: number;
+    let lockedUntil: Date | null = null;
+
+    if (typeof this.repository.recordFailedLoginAttempt === "function") {
+      const attemptResult = await this.repository.recordFailedLoginAttempt(
+        user.id,
+        MAX_FAILED_ATTEMPTS,
+        LOCKOUT_DURATION_MS,
+      );
+      nextAttempts = attemptResult.failedLoginAttempts;
+      lockedUntil = attemptResult.lockedUntil;
+    } else {
+      const isLockoutExpired = user.lockedUntil && user.lockedUntil <= new Date();
+      const currentAttempts = isLockoutExpired ? 0 : user.failedLoginAttempts || 0;
+      nextAttempts = currentAttempts + 1;
+      lockedUntil =
+        nextAttempts >= MAX_FAILED_ATTEMPTS
+          ? new Date(Date.now() + LOCKOUT_DURATION_MS)
+          : null;
+      if (typeof this.repository.updateLockout === "function") {
+        await this.repository.updateLockout(user.id, {
+          failedLoginAttempts: nextAttempts,
+          lockedUntil,
+        });
+      }
+    }
+
+    if (nextAttempts >= MAX_FAILED_ATTEMPTS) {
+      if (typeof this.repository.createAuditLog === "function") {
+        await this.repository
+          .createAuditLog({
+            actorId: user.id,
+            action: AUDIT_ACTION.ACCOUNT_LOCKED,
+            targetType: AUDIT_TARGET_TYPE.USER,
+            targetId: user.id,
+            details: {
+              failedAttempts: nextAttempts,
+              lockedUntil,
+              trigger: options.trigger,
+            },
+            ipAddress: options.metadata?.ipAddress,
+            userAgent: options.metadata?.userAgent,
+          })
+          .catch(() => {});
+      }
+
+      throw new AppError(
+        "Tài khoản đã bị tạm khóa 15 phút do nhập sai thông tin xác thực 5 lần liên tiếp. Vui lòng thử lại sau hoặc đặt lại mật khẩu.",
+        423,
+        ERROR_CODE.ACCOUNT_LOCKED,
+      );
+    }
+
+    const remaining = MAX_FAILED_ATTEMPTS - nextAttempts;
+    throw new AppError(
+      `${options.invalidMessage}. Bạn còn ${remaining} lần thử trước khi tài khoản bị khóa.`,
+      400,
+      options.errorCode,
+    );
+  }
+
+  private async resetLockoutIfNeeded(user: {
+    id: string;
+    failedLoginAttempts?: number | null;
+    lockedUntil?: Date | null;
+  }): Promise<void> {
+    if (
+      ((user.failedLoginAttempts || 0) > 0 || user.lockedUntil) &&
+      typeof this.repository.updateLockout === "function"
+    ) {
+      await this.repository.updateLockout(user.id, {
+        failedLoginAttempts: 0,
+        lockedUntil: null,
+      });
+    }
+  }
+
   async setup2FA(userId: string): Promise<Setup2FAResponseDto> {
     const user = await this.repository.findById(userId);
     if (!user) {
@@ -302,7 +408,7 @@ export class Auth2FAService {
       );
     }
 
-    const isValid = verifyTotpCode(serverSecret, data.code);
+    const isValid = await verifyAndClaimTotp(userId, serverSecret, data.code);
     if (!isValid) {
       throw new AppError(
         "Mã xác thực TOTP không chính xác hoặc đã hết hạn",
@@ -449,66 +555,12 @@ export class Auth2FAService {
     }
 
     if (!isCodeValid) {
-      const MAX_FAILED_ATTEMPTS = 5;
-      const LOCKOUT_DURATION_MS = 15 * 60 * 1000;
-      let nextAttempts: number;
-      let lockedUntil: Date | null = null;
-
-      if (typeof this.repository.recordFailedLoginAttempt === "function") {
-        const attemptResult = await this.repository.recordFailedLoginAttempt(
-          user.id,
-          MAX_FAILED_ATTEMPTS,
-          LOCKOUT_DURATION_MS,
-        );
-        nextAttempts = attemptResult.failedLoginAttempts;
-        lockedUntil = attemptResult.lockedUntil;
-      } else {
-        const isLockoutExpired =
-          user.lockedUntil && user.lockedUntil <= new Date();
-        const currentAttempts = isLockoutExpired
-          ? 0
-          : user.failedLoginAttempts || 0;
-        nextAttempts = currentAttempts + 1;
-        lockedUntil =
-          nextAttempts >= MAX_FAILED_ATTEMPTS
-            ? new Date(Date.now() + LOCKOUT_DURATION_MS)
-            : null;
-        if (typeof this.repository.updateLockout === "function") {
-          await this.repository.updateLockout(user.id, {
-            failedLoginAttempts: nextAttempts,
-            lockedUntil,
-          });
-        }
-      }
-
-      if (nextAttempts >= MAX_FAILED_ATTEMPTS) {
-        if (typeof this.repository.createAuditLog === "function") {
-          await this.repository
-            .createAuditLog({
-              actorId: user.id,
-              action: AUDIT_ACTION.ACCOUNT_LOCKED,
-              targetType: AUDIT_TARGET_TYPE.USER,
-              targetId: user.id,
-              details: { failedAttempts: nextAttempts, lockedUntil, trigger: "2FA" },
-              ipAddress: metadata?.ipAddress,
-              userAgent: metadata?.userAgent,
-            })
-            .catch(() => {});
-        }
-
-        throw new AppError(
-          "Tài khoản đã bị tạm khóa 15 phút do nhập sai mã xác thực 2FA 5 lần liên tiếp. Vui lòng thử lại sau hoặc đặt lại mật khẩu.",
-          423,
-          ERROR_CODE.ACCOUNT_LOCKED,
-        );
-      } else {
-        const remaining = MAX_FAILED_ATTEMPTS - nextAttempts;
-        throw new AppError(
-          `Mã xác thực 2FA hoặc mã dự phòng không chính xác. Bạn còn ${remaining} lần thử trước khi tài khoản bị khóa.`,
-          400,
-          ERROR_CODE.TWO_FACTOR_INVALID_CODE,
-        );
-      }
+      await this.recordFailedVerificationAttempt(user, {
+        errorCode: ERROR_CODE.TWO_FACTOR_INVALID_CODE,
+        invalidMessage: "Mã xác thực 2FA hoặc mã dự phòng không chính xác",
+        trigger: "2FA",
+        metadata,
+      });
     }
 
     // Đánh dấu tempToken đã được tiêu thụ (single-use, chống replay attack trong TTL 5 phút)
@@ -525,15 +577,7 @@ export class Auth2FAService {
     }
 
     // SEC-08 Fix: Reset số lần thử sai và xóa cờ tạm khóa khi xác thực 2FA thành công
-    if (
-      (user.failedLoginAttempts > 0 || user.lockedUntil) &&
-      typeof this.repository.updateLockout === "function"
-    ) {
-      await this.repository.updateLockout(user.id, {
-        failedLoginAttempts: 0,
-        lockedUntil: null,
-      });
-    }
+    await this.resetLockoutIfNeeded(user);
 
     let authResult: LoginResponseDto;
     if (this.issueTokens) {
@@ -654,6 +698,8 @@ export class Auth2FAService {
       throw new AppError("User not found", 404, ERROR_CODE.NOT_FOUND);
     }
 
+    this.assertNotLockedOut(user.lockedUntil);
+
     if (!user.twoFactorEnabled || !user.twoFactorSecret) {
       throw new AppError(
         "Xác thực 2 bước chưa được kích hoạt",
@@ -675,11 +721,12 @@ export class Auth2FAService {
         user.password,
       );
       if (!isPasswordValid) {
-        throw new AppError(
-          "Mật khẩu hiện tại không chính xác",
-          400,
-          ERROR_CODE.INVALID_CREDENTIALS,
-        );
+        await this.recordFailedVerificationAttempt(user, {
+          errorCode: ERROR_CODE.INVALID_CREDENTIALS,
+          invalidMessage: "Mật khẩu hiện tại không chính xác",
+          trigger: "DISABLE_2FA_PASSWORD",
+          metadata,
+        });
       }
     }
 
@@ -724,12 +771,15 @@ export class Auth2FAService {
     }
 
     if (!isCodeValid) {
-      throw new AppError(
-        "Mã xác thực 2FA hoặc mã dự phòng không chính xác",
-        400,
-        ERROR_CODE.TWO_FACTOR_INVALID_CODE,
-      );
+      await this.recordFailedVerificationAttempt(user, {
+        errorCode: ERROR_CODE.TWO_FACTOR_INVALID_CODE,
+        invalidMessage: "Mã xác thực 2FA hoặc mã dự phòng không chính xác",
+        trigger: "DISABLE_2FA_CODE",
+        metadata,
+      });
     }
+
+    await this.resetLockoutIfNeeded(user);
 
     // Tắt 2FA và thu hồi toàn bộ phiên đăng nhập khác trong cùng transaction nguyên tử
     if (
@@ -768,6 +818,8 @@ export class Auth2FAService {
       throw new AppError("User not found", 404, ERROR_CODE.NOT_FOUND);
     }
 
+    this.assertNotLockedOut(user.lockedUntil);
+
     if (!user.twoFactorEnabled || !user.twoFactorSecret) {
       throw new AppError(
         "Xác thực 2 bước chưa được kích hoạt",
@@ -789,11 +841,12 @@ export class Auth2FAService {
         user.password,
       );
       if (!isPasswordValid) {
-        throw new AppError(
-          "Mật khẩu hiện tại không chính xác",
-          400,
-          ERROR_CODE.INVALID_CREDENTIALS,
-        );
+        await this.recordFailedVerificationAttempt(user, {
+          errorCode: ERROR_CODE.INVALID_CREDENTIALS,
+          invalidMessage: "Mật khẩu hiện tại không chính xác",
+          trigger: "REGENERATE_BACKUP_PASSWORD",
+          metadata,
+        });
       }
     }
 
@@ -810,12 +863,15 @@ export class Auth2FAService {
     const isCodeValid = await verifyAndClaimTotp(user.id, decryptedSecret, cleanCode);
 
     if (!isCodeValid) {
-      throw new AppError(
-        "Mã xác thực TOTP không chính xác hoặc đã hết hạn",
-        400,
-        ERROR_CODE.TWO_FACTOR_INVALID_CODE,
-      );
+      await this.recordFailedVerificationAttempt(user, {
+        errorCode: ERROR_CODE.TWO_FACTOR_INVALID_CODE,
+        invalidMessage: "Mã xác thực TOTP không chính xác hoặc đã hết hạn",
+        trigger: "REGENERATE_BACKUP_CODE",
+        metadata,
+      });
     }
+
+    await this.resetLockoutIfNeeded(user);
 
     const { plainCodes, hashedCodes } = generateBackupCodes(8);
     await this.repository.updateBackupCodes(userId, hashedCodes);

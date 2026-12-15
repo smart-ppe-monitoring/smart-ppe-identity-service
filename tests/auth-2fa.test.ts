@@ -42,6 +42,7 @@ describe("Two-Factor Authentication (2FA / TOTP) Test Suite", () => {
   let mockUser: any;
 
   beforeEach(async () => {
+    clearConsumedTempTokens();
     auditLogs = [];
     revokedSessionsHistory = [];
     permissionCacheService.clear();

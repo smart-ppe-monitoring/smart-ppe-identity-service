@@ -59,7 +59,12 @@ export const verifyEmailSchema = z.object({
 });
 
 export const updateProfileSchema = z.object({
-  fullName: z.string().min(1, "Full name cannot be empty").optional(),
+  fullName: z
+    .string()
+    .trim()
+    .min(1, "Full name cannot be empty")
+    .max(150, "Full name must not exceed 150 characters")
+    .optional(),
   avatarUrl: z
     .string()
     .refine(
@@ -128,6 +133,12 @@ export const getAvatarUploadUrlSchema = z.object({
         "contentType must be one of: image/jpeg, image/png, image/webp, image/gif",
     }),
   }),
+  fileSize: z
+    .number()
+    .int("fileSize must be an integer")
+    .positive("fileSize must be positive")
+    .max(5 * 1024 * 1024, "Avatar file size must not exceed 5MB")
+    .optional(),
 });
 
 export const confirmAvatarUploadSchema = z.object({
