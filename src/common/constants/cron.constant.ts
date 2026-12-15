@@ -6,6 +6,8 @@ export const CRON_JOB_NAMES = {
   CLEANUP_EXPIRED_TOKENS: "cleanup-expired-tokens",
   DAILY_SUMMARY_DIGEST: "daily-summary-digest",
   WEEKLY_SUMMARY_DIGEST: "weekly-summary-digest",
+  AGGREGATE_DAILY_STATISTICS: "aggregate-daily-statistics",
+  CLEANUP_MEDIA_ORPHAN_FILES: "cleanup-media-orphan-files",
 } as const;
 
 export type CronJobName = (typeof CRON_JOB_NAMES)[keyof typeof CRON_JOB_NAMES];
@@ -38,7 +40,21 @@ export const DEFAULT_CRON_SCHEDULES: Record<
     description:
       "Tổng hợp số liệu hoạt động trong tuần và gửi email báo cáo tới Quản trị viên",
   },
+  "aggregate-daily-statistics": {
+    cron: "0 1 * * *", // Daily at 01:00 AM Asia/Ho_Chi_Minh (UTC+7)
+    description:
+      "Tổng hợp dữ liệu thống kê vi phạm PPE hàng ngày trên reporting-service cho các công trường",
+  },
+  "cleanup-media-orphan-files": {
+    cron: "30 3 * * *", // Daily at 03:30 AM Asia/Ho_Chi_Minh (UTC+7)
+    description:
+      "Dọn dẹp tệp upload rác và tệp đã xóa mềm quá hạn trên media-service",
+  },
 };
+
+export const CRON_PUBSUB_CHANNEL = "cron:events";
+export const CRON_LOCK_KEY_PREFIX = "cron:lock:";
+export const CRON_LOCK_TTL_MS = 15 * 60 * 1000;
 
 export const DEFAULT_AUDIT_LOG_RETENTION_DAYS = 30;
 export const DEFAULT_UNCONFIRMED_UPLOAD_MAX_AGE_HOURS = 24;
@@ -116,6 +132,11 @@ export const DEFAULT_CRON_PARAMS: Record<
   "cleanup-expired-tokens": {},
   "daily-summary-digest": {},
   "weekly-summary-digest": {},
+  "aggregate-daily-statistics": {},
+  "cleanup-media-orphan-files": {
+    maxAgeHours: DEFAULT_UNCONFIRMED_UPLOAD_MAX_AGE_HOURS,
+    retentionDays: DEFAULT_AUDIT_LOG_RETENTION_DAYS,
+  },
 };
 
 const DAY_OF_WEEK_LABELS: Record<number, string> = {

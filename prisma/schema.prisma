@@ -101,7 +101,7 @@ model AuditLog {
   userAgent  String?  @map("user_agent")
   createdAt  DateTime @default(now()) @map("created_at")
 
-  @@index([targetType, targetId])
+  @@index([targetType, targetId, createdAt(sort: Desc)])
   @@index([createdAt])
   @@index([actorId, createdAt(sort: Desc)])
   @@index([action, createdAt(sort: Desc)])
@@ -259,7 +259,7 @@ model WebhookDelivery {
   webhookEndpoint WebhookEndpoint @relation(fields: [webhookEndpointId], references: [id], onDelete: Cascade)
   user            User            @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  @@index([webhookEndpointId])
+  @@index([webhookEndpointId, createdAt(sort: Desc)])
   @@index([userId])
   @@index([status])
   @@index([createdAt])

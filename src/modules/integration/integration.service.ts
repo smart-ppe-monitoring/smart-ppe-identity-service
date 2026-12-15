@@ -12,7 +12,6 @@ import {
   CreateWebhookDto,
   UpdateWebhookDto,
   WebhookEndpointDto,
-  TriggerJobDto,
 } from "./integration.dto";
 import {
   generateApiKey,
@@ -336,6 +335,13 @@ export class IntegrationService {
 
     let encryptedSecret: string | undefined;
     if (data.secret) {
+      if (data.secret.includes("•") || /^\*+$/.test(data.secret.trim())) {
+        throw new AppError(
+          "Chuỗi bí mật webhook không hợp lệ (không chấp nhận giá trị đã che)",
+          400,
+          ERROR_CODE.VALIDATION_ERROR,
+        );
+      }
       encryptedSecret = encryptSecret(data.secret);
     }
 
@@ -645,47 +651,6 @@ export class IntegrationService {
     return {
       deliveryId: delivery.id,
       message: "Webhook delivery retry has been queued",
-    };
-  }
-
-  // ── Demo Job Endpoint Logic (Third-Party Trigger) ────────────────────────────
-  async triggerDemoJob(
-    userId: string,
-    data: TriggerJobDto,
-  ): Promise<{
-    jobId: string;
-    status: string;
-    taskName: string;
-    webhooksNotified: number;
-  }> {
-    const jobId = `job_${crypto.randomUUID()}`;
-    const isSuccess = !data.simulateError;
-    const event = isSuccess
-      ? WEBHOOK_EVENTS.JOB_COMPLETED
-      : WEBHOOK_EVENTS.JOB_FAILED;
-
-    const jobResultPayload = {
-      jobId,
-      taskName: data.taskName,
-      status: isSuccess ? "COMPLETED" : "FAILED",
-      result: isSuccess
-        ? { processed: true, data: data.data }
-        : { error: "Simulated task execution error" },
-      executedAt: new Date().toISOString(),
-    };
-
-    // Tự động tìm tất cả Webhook của chủ sở hữu job (userId) và gửi callback
-    const { dispatchedCount } = await this.dispatchWebhookEvent(
-      userId,
-      event,
-      jobResultPayload,
-    );
-
-    return {
-      jobId,
-      taskName: data.taskName,
-      status: isSuccess ? "COMPLETED" : "FAILED",
-      webhooksNotified: dispatchedCount,
     };
   }
 }

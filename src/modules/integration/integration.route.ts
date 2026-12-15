@@ -1,11 +1,7 @@
 import { Router } from "express";
 import { IntegrationController } from "./integration.controller";
 import { authMiddleware } from "../../middlewares/auth.middleware";
-import { apiKeyAuthMiddleware } from "../../middlewares/api-key.middleware";
-import {
-  requirePermission,
-  requireAnyPermission,
-} from "../../middlewares/permission.middleware";
+import { requirePermission } from "../../middlewares/permission.middleware";
 import { requireFeatureFlag } from "../../middlewares/feature-flag.middleware";
 import { validate } from "../../middlewares/validate.middleware";
 import { PERMISSIONS } from "../../common/constants/permission.constant";
@@ -19,7 +15,6 @@ import {
   webhookIdParamSchema,
   deliveryIdParamSchema,
   listDeliveriesQuerySchema,
-  triggerJobSchema,
 } from "./integration.validation";
 
 const router = Router();
@@ -128,18 +123,6 @@ router.post(
   }),
   validate(deliveryIdParamSchema, "params"),
   controller.retryDelivery,
-);
-
-// ── Third-Party Integration Endpoint (Authenticated via API Key) ─────────────
-router.post(
-  "/jobs/trigger",
-  apiKeyAuthMiddleware,
-  requireAnyPermission(
-    PERMISSIONS.WEBHOOK_MANAGE,
-    PERMISSIONS.API_KEY_MANAGE,
-  ),
-  validate(triggerJobSchema),
-  controller.triggerDemoJob,
 );
 
 export default router;

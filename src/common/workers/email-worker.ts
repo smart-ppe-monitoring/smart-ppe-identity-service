@@ -48,6 +48,7 @@ export class EmailWorker {
     this.intervalId = setInterval(() => {
       this.process();
     }, interval);
+    this.intervalId.unref();
   }
 
   async stop(): Promise<void> {

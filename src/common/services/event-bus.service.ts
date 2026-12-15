@@ -222,7 +222,10 @@ export class EventBusService {
    * Đẩy envelope vào hàng đợi BullMQ hoặc in-memory.
    * Trả về `true` nếu enqueue bền qua Redis/BullMQ, `false` nếu fallback về bộ nhớ tạm.
    */
-  private async enqueueEnvelope(envelope: EventEnvelope): Promise<boolean> {
+  private async enqueueEnvelope(
+    envelope: EventEnvelope,
+    options?: { skipInMemoryFallback?: boolean },
+  ): Promise<boolean> {
     if (this.isRedisAvailable) {
       try {
         if (
@@ -245,6 +248,10 @@ export class EventBusService {
       } catch {
         // Fallback in-memory
       }
+    }
+
+    if (options?.skipInMemoryFallback) {
+      return false;
     }
 
     // In-memory queue fallback
@@ -428,14 +435,25 @@ export class EventBusService {
             (this.handlers.get(record.eventType)?.size || 0) > 0
           ) {
             await this.dispatchDirectly(envelope);
+            await this.outboxRepo.markPublished(record.id);
+            publishedCount++;
           } else {
             // Ngược lại (ví dụ worker relay sự kiện của satellite notification-service):
-            // Enqueue vào BullMQ để notification-service tiêu thụ
-            await this.enqueueEnvelope(envelope);
+            // Chỉ đánh dấu PUBLISHED khi enqueue bền vào BullMQ/Redis thành công
+            const enqueuedDurably = await this.enqueueEnvelope(envelope, {
+              skipInMemoryFallback: true,
+            });
+            if (enqueuedDurably) {
+              await this.outboxRepo.markPublished(record.id);
+              publishedCount++;
+            } else {
+              await this.outboxRepo.markFailed(
+                record.id,
+                "Durable BullMQ queue unavailable during outbox relay",
+                EVENT_BUS_CONSTANTS.DEFAULT_MAX_ATTEMPTS,
+              );
+            }
           }
-
-          await this.outboxRepo.markPublished(record.id);
-          publishedCount++;
         } catch (err: any) {
           await this.outboxRepo.markFailed(
             record.id,

@@ -21,11 +21,10 @@ export class CronWorker {
         password: envConfig.redis.password,
         maxRetriesPerRequest: null,
         enableReadyCheck: false,
-        retryStrategy: (times) => {
-          if (times > 3) return null;
-          return Math.min(times * 200, 1000);
-        },
+        retryStrategy: (times) => Math.min(times * 500, 10_000),
       });
+
+      this.redisConnection.on("error", () => {});
 
       this.worker = new Worker<CronJobData>(
         CRON_QUEUE_NAME,

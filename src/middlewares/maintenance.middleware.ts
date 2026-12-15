@@ -12,6 +12,7 @@ import {
 import { isIpInWhitelist, getClientIp } from "../common/helpers/ip.helper";
 import { extractTokenFromRequest } from "./auth.middleware";
 import { jwtKeyService } from "../common/services/jwt-key.service";
+import { tokenRevocationService } from "../common/services/token-revocation.service";
 
 export interface MaintenanceGuardOptions {
   exemptPaths?: (string | RegExp)[];
@@ -71,6 +72,10 @@ export function maintenanceGuard(options?: MaintenanceGuardOptions) {
 
       // Extract user if already populated or from token
       let user: typeof req.user | undefined = req.user;
+      let tokenIat: number | undefined =
+        typeof (req.user as any)?.iat === "number"
+          ? (req.user as any).iat
+          : undefined;
 
       if (!user) {
         const token = extractTokenFromRequest(req);
@@ -82,8 +87,10 @@ export function maintenanceGuard(options?: MaintenanceGuardOptions) {
               email: string;
               role: string;
               roleId?: string;
+              iat?: number;
             };
 
+            tokenIat = payload.iat;
             user = {
               id: payload.id,
               email: payload.email,
@@ -101,9 +108,17 @@ export function maintenanceGuard(options?: MaintenanceGuardOptions) {
       if (user) {
         // SEC-11 Fix: Bắt buộc tài khoản người dùng phải tồn tại thực tế trong DB,
         // đang hoạt động (isActive) và chưa bị xóa mềm/hard-delete (purged).
-        // Chống bypass bảo trì khi token Admin đã bị xóa sạch (purged) khỏi database.
+        // Đồng thời từ chối access token đã bị thu hồi (revokeUserAccess / revokeRoleAccess).
         const userState = await permissionCacheService.getUserState(user.id);
-        if (!userState || !userState.isActive || userState.deletedAt) {
+        const isRevoked = userState
+          ? await tokenRevocationService.isTokenRevoked({
+              userId: user.id,
+              roleId: userState.roleId ?? user.roleId,
+              iat: tokenIat,
+            })
+          : false;
+
+        if (!userState || !userState.isActive || userState.deletedAt || isRevoked) {
           user = undefined;
           delete (req as any).user;
         } else {
@@ -122,12 +137,17 @@ export function maintenanceGuard(options?: MaintenanceGuardOptions) {
           ? (config.bypassPermissions as string[])
           : ["MAINTENANCE_MANAGE", "MAINTENANCE_BYPASS"];
 
-        const bypassRoles = Array.isArray(config.bypassRoles)
-          ? (config.bypassRoles as string[])
-          : ["ADMIN"];
+        const bypassRoles = (
+          Array.isArray(config.bypassRoles)
+            ? (config.bypassRoles as string[])
+            : ["ADMIN"]
+        ).map((r) => String(r).trim().toUpperCase());
 
         // Role bypass
-        if (user.role && bypassRoles.includes(user.role)) {
+        if (
+          user.role &&
+          bypassRoles.includes(String(user.role).trim().toUpperCase())
+        ) {
           return next();
         }
 

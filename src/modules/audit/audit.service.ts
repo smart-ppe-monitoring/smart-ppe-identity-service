@@ -6,7 +6,10 @@ import {
   AuditLogSummaryDto,
   ExportAuditLogDto,
 } from "./audit.dto";
-import { AUDIT_CATEGORY } from "./audit.constant";
+import {
+  AUDIT_ACTION,
+  AUDIT_CATEGORY,
+} from "./audit.constant";
 import { AppError } from "../../common/errors/app-error";
 import { ERROR_CODE } from "../../common/errors/error-code";
 import { formatPaginationMeta } from "../../common/helpers/pagination.helper";
@@ -82,7 +85,10 @@ export class AuditService {
   }
 
   // ── 7. Xuất Báo cáo Kiểm toán (CSV / JSON) ─────────────────────────────────
-  async exportLogs(dto: ExportAuditLogDto): Promise<{
+  async exportLogs(
+    dto: ExportAuditLogDto,
+    context?: { actorId?: string; ipAddress?: string; userAgent?: string },
+  ): Promise<{
     format: string;
     contentType: string;
     fileName: string;
@@ -92,6 +98,29 @@ export class AuditService {
     const logs = await this.repository.findForExport(dto);
     const format = dto.format || "csv";
     const timestamp = Date.now();
+
+    await this.recordLog({
+      actorId: context?.actorId,
+      action: AUDIT_ACTION.EXPORT_AUDIT_LOGS,
+      targetType: "AUDIT_LOG",
+      targetId: "EXPORT",
+      details: {
+        format,
+        count: logs.length,
+        filters: {
+          category: dto.category ?? null,
+          actorId: dto.actorId ?? null,
+          action: dto.action ?? null,
+          status: dto.status ?? null,
+          targetType: dto.targetType ?? null,
+          search: dto.search ?? null,
+          startDate: dto.startDate ?? null,
+          endDate: dto.endDate ?? null,
+        },
+      },
+      ipAddress: context?.ipAddress,
+      userAgent: context?.userAgent,
+    });
 
     if (format === "json") {
       return {
@@ -147,8 +176,8 @@ export class AuditService {
     const escapeCsvField = (value: unknown): string => {
       if (value === null || value === undefined) return '""';
       let str = typeof value === "object" ? JSON.stringify(value) : String(value);
-      // Neutralize formula injection (CWE-1236) if string begins with =, +, -, @, \t, \r
-      if (/^[=+\-@\t\r]/.test(str)) {
+      // Neutralize formula injection (CWE-1236) including leading whitespace before =, +, -, @, |
+      if (/^[\s\t\r\n]*[=+\-@|]/.test(str)) {
         str = `'${str}`;
       }
       // Double internal quotes

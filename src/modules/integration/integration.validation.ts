@@ -1,8 +1,13 @@
 import { z } from "zod";
 import { isPublicHttpUrl } from "../../common/helpers/url.helper";
 import { PERMISSIONS } from "../../common/constants/permission.constant";
+import { WEBHOOK_EVENTS } from "../../common/constants/integration.constant";
 
 const VALID_PERMISSIONS = new Set<string>(Object.values(PERMISSIONS));
+const WEBHOOK_EVENT_LIST = Object.values(WEBHOOK_EVENTS) as [
+  string,
+  ...string[],
+];
 
 export const createApiKeySchema = z.object({
   name: z
@@ -50,8 +55,9 @@ export const createWebhookSchema = z.object({
     .min(16, "Custom secret must be at least 16 characters")
     .optional(),
   events: z
-    .array(z.string())
+    .array(z.enum(WEBHOOK_EVENT_LIST))
     .min(1, 'At least one event or "*" is required')
+    .max(20, "Events list cannot exceed 20 items")
     .optional()
     .default(["*"]),
   description: z.string().max(255).optional(),
@@ -66,8 +72,9 @@ export const updateWebhookSchema = z.object({
     )
     .optional(),
   events: z
-    .array(z.string())
+    .array(z.enum(WEBHOOK_EVENT_LIST))
     .min(1, "At least one event is required")
+    .max(20, "Events list cannot exceed 20 items")
     .optional(),
   isActive: z.boolean().optional(),
   description: z.string().max(255).optional(),
@@ -89,24 +96,5 @@ export const listDeliveriesQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(20),
   status: z.enum(["PENDING", "PROCESSING", "SUCCESS", "FAILED"]).optional(),
-  event: z.string().optional(),
-});
-
-export const triggerJobSchema = z.object({
-  taskName: z
-    .string()
-    .trim()
-    .min(1, "Task name is required")
-    .max(50, "Task name cannot exceed 50 characters")
-    .regex(
-      /^[a-zA-Z0-9_-]+$/,
-      "Task name can only contain letters, numbers, underscores and hyphens",
-    ),
-  data: z
-    .record(z.union([z.string().max(1000), z.number(), z.boolean(), z.null()]))
-    .refine((obj) => Object.keys(obj).length <= 50, {
-      message: "Job data payload cannot exceed 50 fields",
-    })
-    .default({}),
-  simulateError: z.boolean().optional().default(false),
+  event: z.enum(WEBHOOK_EVENT_LIST).optional(),
 });

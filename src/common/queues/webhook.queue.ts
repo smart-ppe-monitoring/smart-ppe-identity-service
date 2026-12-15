@@ -54,17 +54,23 @@ class WebhookQueueService {
         maxRetriesPerRequest: null,
         enableReadyCheck: false,
         lazyConnect: true,
-        retryStrategy: (times) => {
-          if (times > 2) {
-            this.isRedisAvailable = false;
-            return null; // Stop retrying after 2 attempts
-          }
-          return Math.min(times * 200, 500);
-        },
+        retryStrategy: (times) => Math.min(times * 500, 10_000),
+      });
+
+      this.redisConnection.on("ready", () => {
+        this.isRedisAvailable = true;
       });
 
       this.redisConnection.on("connect", () => {
         this.isRedisAvailable = true;
+      });
+
+      this.redisConnection.on("close", () => {
+        this.isRedisAvailable = false;
+      });
+
+      this.redisConnection.on("end", () => {
+        this.isRedisAvailable = false;
       });
 
       this.redisConnection.on("error", () => {
@@ -109,7 +115,11 @@ class WebhookQueueService {
       setImmediate(async () => {
         try {
           const { webhookWorker } = await import("../workers/webhook.worker");
-          await webhookWorker.processJob(item.data);
+          const finalAttemptIndex = Math.max(
+            0,
+            (envConfig.webhook.maxAttempts || WEBHOOK_MAX_ATTEMPTS) - 1,
+          );
+          await webhookWorker.processJob(item.data, finalAttemptIndex);
         } catch (err: any) {
           console.warn(
             `[WebhookQueue] In-memory job execution error for ${item.id}:`,

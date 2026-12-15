@@ -823,7 +823,6 @@ describe("Issue #10: Cron Isolation, BullMQ/Cache Startup Races, Honest Results 
       for (const queryUrl of [
         "/api/v1/system/configs",
         "/api/v1/system/configs?page=1&limit=100",
-        `/api/v1/system/configs?category=${CRON_CONFIG_CATEGORY}`,
         "/api/v1/system/configs?search=cron.job",
       ]) {
         const listRes = await requestApi("GET", queryUrl);
@@ -838,6 +837,19 @@ describe("Issue #10: Cron Isolation, BullMQ/Cache Startup Races, Honest Results 
           false,
           `Unexpected CRON leak in ${queryUrl}`,
         );
+      }
+
+      const categoryCronRes = await requestApi(
+        "GET",
+        `/api/v1/system/configs?category=${CRON_CONFIG_CATEGORY}`,
+      );
+      assert.ok(
+        categoryCronRes.status === 422 || categoryCronRes.status === 200,
+        `Expected 422 or 200 when querying category=${CRON_CONFIG_CATEGORY}, got ${categoryCronRes.status}`,
+      );
+      if (categoryCronRes.status === 200) {
+        const items = (categoryCronRes.body.data || []) as any[];
+        assert.strictEqual(items.length, 0);
       }
 
       // Direct GET/PUT on /system/configs/cron.job.* returns 404

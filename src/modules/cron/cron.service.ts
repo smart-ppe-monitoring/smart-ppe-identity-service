@@ -1,11 +1,19 @@
+import crypto from "node:crypto";
+import IORedis from "ioredis";
 import { CronRepository, cronRepository } from "./cron.repository";
 import { AppError } from "../../common/errors/app-error";
 import { ERROR_CODE } from "../../common/errors/error-code";
 import { R2Service } from "../../common/services/r2.service";
 import { notificationDispatcher } from "../../common/services/notification-dispatcher.service";
+import { envConfig } from "../../config/env.config";
+import { GATEWAY_HEADERS } from "../../common/constants/gateway.constant";
+import { getSharedRateLimitRedisClient } from "../../middlewares/rate-limit.middleware";
 import {
   CRON_JOB_NAMES,
   CRON_JOB_STATUS,
+  CRON_LOCK_KEY_PREFIX,
+  CRON_LOCK_TTL_MS,
+  CRON_PUBSUB_CHANNEL,
   CRON_TRIGGER_SOURCE,
   CronJobName,
   CronJobStatus,
@@ -32,6 +40,7 @@ import {
   getVietnamDayRange,
 } from "../../common/helpers/date.helper";
 import {
+  ActivitySummaryStatsDto,
   CronJobDefaultParamsDto,
   CronJobExecutionResultDto,
   CronJobItemDto,
@@ -45,6 +54,32 @@ import {
   OutboxRepository,
   outboxRepository,
 } from "../../common/repositories/outbox.repository";
+
+export interface CronLockRedisClient {
+  status?: string;
+  set: (...args: any[]) => Promise<unknown>;
+  eval: (...args: any[]) => Promise<unknown>;
+}
+
+export interface CronServiceDependencies {
+  lockRedisClient?: CronLockRedisClient | null;
+  internalFetch?: typeof fetch;
+  enablePubSub?: boolean;
+}
+
+const RELEASE_CRON_LOCK_LUA = `
+  if redis.call("get", KEYS[1]) == ARGV[1] then
+    return redis.call("del", KEYS[1])
+  else
+    return 0
+  end
+`;
+
+const isTestEnv =
+  process.env.NODE_ENV === "test" ||
+  process.env.NODE_TEST_CONTEXT !== undefined ||
+  process.argv.some((arg) => arg.includes("test")) ||
+  process.env.npm_lifecycle_event === "test";
 
 export class CronService {
   /**
@@ -68,6 +103,13 @@ export class CronService {
     CronJobName,
     CronJobLastExecutionDto
   >();
+  private readonly activeJobLocks = new Set<CronJobName>();
+  private readonly instanceId = crypto.randomUUID();
+  private readonly lockRedisClient?: CronLockRedisClient | null;
+  private readonly internalFetch: typeof fetch;
+  private redisPublisher?: IORedis;
+  private redisSubscriber?: IORedis;
+  private isPubSubAvailable = false;
 
   constructor(
     private readonly repository: CronRepository = cronRepository,
@@ -81,7 +123,128 @@ export class CronService {
       OutboxRepository,
       "deletePublishedOlderThan"
     > = outboxRepository,
-  ) {}
+    deps?: CronServiceDependencies,
+  ) {
+    this.lockRedisClient = deps?.lockRedisClient;
+    this.internalFetch = deps?.internalFetch ?? globalThis.fetch.bind(globalThis);
+    const shouldInitPubSub =
+      deps?.enablePubSub ?? (!isTestEnv && envConfig.redis.enabled);
+    if (shouldInitPubSub) {
+      this.initConfigPubSub();
+    }
+  }
+
+  private initConfigPubSub(): void {
+    try {
+      const baseOptions = {
+        host: envConfig.redis.host,
+        port: envConfig.redis.port,
+        password: envConfig.redis.password,
+        enableReadyCheck: false,
+        lazyConnect: true,
+        retryStrategy: (times: number) => {
+          this.isPubSubAvailable = false;
+          return Math.min(times * 500, 10_000);
+        },
+      };
+
+      this.redisPublisher = new IORedis({
+        ...baseOptions,
+        maxRetriesPerRequest: 2,
+        connectTimeout: 3000,
+      });
+      this.redisSubscriber = new IORedis({
+        ...baseOptions,
+        maxRetriesPerRequest: null,
+      });
+
+      this.redisSubscriber.on("connect", () => {
+        this.isPubSubAvailable = true;
+        this.redisSubscriber?.subscribe(CRON_PUBSUB_CHANNEL, (err) => {
+          if (err) {
+            console.warn(
+              "[CronService] Failed to subscribe to cron config invalidation channel:",
+              err.message,
+            );
+          }
+        });
+      });
+      this.redisSubscriber.on("ready", () => {
+        this.isPubSubAvailable = true;
+      });
+      this.redisSubscriber.on("close", () => {
+        this.isPubSubAvailable = false;
+      });
+      this.redisSubscriber.on("end", () => {
+        this.isPubSubAvailable = false;
+      });
+      this.redisSubscriber.on("error", () => {
+        this.isPubSubAvailable = false;
+      });
+
+      this.redisSubscriber.on("message", (channel, message) => {
+        if (channel !== CRON_PUBSUB_CHANNEL) return;
+        try {
+          const parsed = JSON.parse(message);
+          if (parsed?.originInstanceId === this.instanceId) {
+            return;
+          }
+          this.invalidateConfigs();
+        } catch {
+          this.invalidateConfigs();
+        }
+      });
+
+      this.redisPublisher.on("ready", () => {
+        this.isPubSubAvailable = true;
+      });
+      this.redisPublisher.on("error", () => {
+        this.isPubSubAvailable = false;
+      });
+
+      this.redisSubscriber.connect().catch(() => {
+        this.isPubSubAvailable = false;
+      });
+      this.redisPublisher.connect().catch(() => {
+        this.isPubSubAvailable = false;
+      });
+    } catch {
+      this.isPubSubAvailable = false;
+    }
+  }
+
+  invalidateConfigs(): void {
+    this.configsLoaded = false;
+    this.configsLoadPromise = undefined;
+  }
+
+  private publishConfigInvalidation(jobName: CronJobName): void {
+    if (!this.isPubSubAvailable || !this.redisPublisher) return;
+    this.redisPublisher
+      .publish(
+        CRON_PUBSUB_CHANNEL,
+        JSON.stringify({
+          action: "INVALIDATE",
+          jobName,
+          originInstanceId: this.instanceId,
+          timestamp: Date.now(),
+        }),
+      )
+      .catch(() => {});
+  }
+
+  async close(): Promise<void> {
+    this.invalidateConfigs();
+    if (this.redisSubscriber) {
+      this.redisSubscriber.disconnect();
+      this.redisSubscriber = undefined;
+    }
+    if (this.redisPublisher) {
+      this.redisPublisher.disconnect();
+      this.redisPublisher = undefined;
+    }
+    this.isPubSubAvailable = false;
+  }
 
   private sanitizeDefaultParams(
     jobName: CronJobName,
@@ -132,6 +295,46 @@ export class CronService {
         maxAgeHours:
           fallback.maxAgeHours ?? DEFAULT_UNCONFIRMED_UPLOAD_MAX_AGE_HOURS,
       };
+    }
+
+    if (jobName === CRON_JOB_NAMES.CLEANUP_MEDIA_ORPHAN_FILES) {
+      const next: CronJobDefaultParamsDto = {
+        maxAgeHours:
+          fallback.maxAgeHours ?? DEFAULT_UNCONFIRMED_UPLOAD_MAX_AGE_HOURS,
+        retentionDays:
+          fallback.retentionDays ?? DEFAULT_AUDIT_LOG_RETENTION_DAYS,
+      };
+      if (rawParams?.maxAgeHours !== undefined) {
+        if (
+          typeof rawParams.maxAgeHours !== "number" ||
+          !Number.isInteger(rawParams.maxAgeHours) ||
+          rawParams.maxAgeHours < 1 ||
+          rawParams.maxAgeHours > 720
+        ) {
+          throw new AppError(
+            "Thời gian tối đa dọn dẹp tệp chưa xác nhận phải là số nguyên từ 1 đến 720 giờ",
+            400,
+            ERROR_CODE.VALIDATION_ERROR,
+          );
+        }
+        next.maxAgeHours = rawParams.maxAgeHours;
+      }
+      if (rawParams?.retentionDays !== undefined) {
+        if (
+          typeof rawParams.retentionDays !== "number" ||
+          !Number.isInteger(rawParams.retentionDays) ||
+          rawParams.retentionDays < 30 ||
+          rawParams.retentionDays > 3650
+        ) {
+          throw new AppError(
+            "Thời gian lưu giữ tệp đã xóa mềm phải là số nguyên từ 30 đến 3650 ngày",
+            400,
+            ERROR_CODE.VALIDATION_ERROR,
+          );
+        }
+        next.retentionDays = rawParams.retentionDays;
+      }
+      return next;
     }
 
     return {};
@@ -375,6 +578,8 @@ export class CronService {
       await this.cronQueueService.disableJobScheduler(jobName);
     }
 
+    this.publishConfigInvalidation(jobName);
+
     await this.repository.createAuditLog({
       actorId: actorContext?.actorId,
       action: AUDIT_ACTION.UPDATE_CRON_JOB,
@@ -431,6 +636,8 @@ export class CronService {
     } else {
       await this.cronQueueService.disableJobScheduler(jobName);
     }
+
+    this.publishConfigInvalidation(jobName);
 
     await this.repository.createAuditLog({
       actorId: actorContext?.actorId,
@@ -692,6 +899,315 @@ export class CronService {
     };
   }
 
+  private buildInternalHeaders(includeJsonContentType = false): Record<string, string> {
+    const headers: Record<string, string> = {};
+    if (includeJsonContentType) {
+      headers["Content-Type"] = "application/json";
+    }
+    if (envConfig.internalService.token.trim()) {
+      headers[GATEWAY_HEADERS.INTERNAL_SERVICE_TOKEN] =
+        envConfig.internalService.token.trim();
+    }
+    if (envConfig.gateway.internalSecret.trim()) {
+      headers[GATEWAY_HEADERS.INTERNAL_SECRET] =
+        envConfig.gateway.internalSecret.trim();
+    }
+    return headers;
+  }
+
+  private async fetchReportingSummaryStats(
+    startDate: string,
+    endDate: string,
+  ): Promise<Partial<ActivitySummaryStatsDto>> {
+    const internalToken = envConfig.internalService.token.trim();
+    if (!internalToken) {
+      return {};
+    }
+
+    const baseUrl = envConfig.reporting.serviceUrl.replace(/\/+$/, "");
+    const query = new URLSearchParams({ startDate, endDate });
+    try {
+      const response = await this.internalFetch(
+        `${baseUrl}/api/v1/statistics/internal/summary?${query.toString()}`,
+        {
+          method: "GET",
+          headers: this.buildInternalHeaders(false),
+          signal: AbortSignal.timeout(5000),
+        },
+      );
+      if (!response.ok) {
+        console.warn(
+          `[CronService] Failed to fetch PPE summary from reporting-service: HTTP ${response.status}`,
+        );
+        return {};
+      }
+      const body = (await response.json().catch(() => null)) as {
+        data?: Record<string, unknown>;
+      } | null;
+      const data = body?.data;
+      if (!data || typeof data !== "object") {
+        return {};
+      }
+      const ppeStats: Partial<ActivitySummaryStatsDto> = {};
+      if (typeof data.totalIncidents === "number") {
+        ppeStats.totalIncidents = data.totalIncidents;
+      }
+      if (typeof data.openIncidents === "number") {
+        ppeStats.openIncidents = data.openIncidents;
+      }
+      if (typeof data.resolvedIncidents === "number") {
+        ppeStats.resolvedIncidents = data.resolvedIncidents;
+      }
+      if (typeof data.trueViolations === "number") {
+        ppeStats.trueViolations = data.trueViolations;
+      }
+      if (typeof data.falseAlarms === "number") {
+        ppeStats.falseAlarms = data.falseAlarms;
+      }
+      if (typeof data.complianceRate === "number") {
+        ppeStats.complianceRate = data.complianceRate;
+      }
+      return ppeStats;
+    } catch (err: any) {
+      console.warn(
+        "[CronService] Error calling reporting-service internal summary:",
+        err?.message || err,
+      );
+      return {};
+    }
+  }
+
+  private async acquireExecutionLock(jobName: CronJobName): Promise<{
+    jobName: CronJobName;
+    token: string;
+    lockKey: string;
+    redis: CronLockRedisClient | null;
+  }> {
+    if (this.activeJobLocks.has(jobName)) {
+      throw new AppError(
+        `Tác vụ '${jobName}' đang được thực thi, vui lòng đợi lượt hiện tại hoàn tất`,
+        409,
+        ERROR_CODE.IDEMPOTENCY_CONFLICT,
+      );
+    }
+
+    this.activeJobLocks.add(jobName);
+    const token = crypto.randomUUID();
+    const lockKey = `${CRON_LOCK_KEY_PREFIX}${jobName}`;
+    const candidateRedis =
+      this.lockRedisClient !== undefined
+        ? this.lockRedisClient
+        : (getSharedRateLimitRedisClient() as CronLockRedisClient | null);
+
+    let activeRedis: CronLockRedisClient | null = null;
+    if (
+      candidateRedis &&
+      (candidateRedis.status === undefined || candidateRedis.status === "ready")
+    ) {
+      try {
+        const acquired = await candidateRedis.set(
+          lockKey,
+          token,
+          "PX",
+          CRON_LOCK_TTL_MS,
+          "NX",
+        );
+        if (acquired !== "OK" && acquired !== true) {
+          this.activeJobLocks.delete(jobName);
+          throw new AppError(
+            `Tác vụ '${jobName}' đang được thực thi bởi một tiến trình khác`,
+            409,
+            ERROR_CODE.IDEMPOTENCY_CONFLICT,
+          );
+        }
+        activeRedis = candidateRedis;
+      } catch (err: any) {
+        if (
+          err instanceof AppError &&
+          err.code === ERROR_CODE.IDEMPOTENCY_CONFLICT
+        ) {
+          throw err;
+        }
+        console.warn(
+          `[CronService] Redis lock check unavailable for '${jobName}', falling back to local mutex:`,
+          err?.message || err,
+        );
+      }
+    }
+
+    return { jobName, token, lockKey, redis: activeRedis };
+  }
+
+  private async releaseExecutionLock(lock: {
+    jobName: CronJobName;
+    token: string;
+    lockKey: string;
+    redis: CronLockRedisClient | null;
+  }): Promise<void> {
+    this.activeJobLocks.delete(lock.jobName);
+    if (lock.redis) {
+      await lock.redis
+        .eval(RELEASE_CRON_LOCK_LUA, 1, lock.lockKey, lock.token)
+        .catch(() => {});
+    }
+  }
+
+  async executeDailyReportingRollup(
+    params: { siteId?: string; statDate?: string } = {},
+    options?: { skipAuditLog?: boolean },
+  ): Promise<Record<string, unknown>> {
+    const internalToken = envConfig.internalService.token.trim();
+    if (!internalToken) {
+      throw new AppError(
+        "INTERNAL_SERVICE_TOKEN chưa được cấu hình để gọi reporting-service",
+        503,
+        ERROR_CODE.SERVICE_UNAVAILABLE,
+      );
+    }
+
+    const baseUrl = envConfig.reporting.serviceUrl.replace(/\/+$/, "");
+    const payload: Record<string, string> = {};
+    if (typeof params.siteId === "string" && params.siteId.trim()) {
+      payload.siteId = params.siteId.trim();
+    }
+    if (typeof params.statDate === "string" && params.statDate.trim()) {
+      payload.statDate = params.statDate.trim();
+    }
+
+    const response = await this.internalFetch(
+      `${baseUrl}/api/v1/statistics/internal/aggregate-daily`,
+      {
+        method: "POST",
+        headers: this.buildInternalHeaders(true),
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(15_000),
+      },
+    );
+
+    const parsed = (await response.json().catch(() => null)) as {
+      data?: Record<string, unknown>;
+      message?: string;
+    } | null;
+
+    if (!response.ok) {
+      throw new AppError(
+        parsed?.message ||
+          `reporting-service aggregate-daily trả về mã lỗi ${response.status}`,
+        502,
+        ERROR_CODE.BAD_GATEWAY,
+      );
+    }
+
+    const resultData = parsed?.data || { ok: true };
+    if (!options?.skipAuditLog) {
+      this.recordExecution(
+        CRON_JOB_NAMES.AGGREGATE_DAILY_STATISTICS,
+        CRON_JOB_STATUS.SUCCESS,
+      );
+      await this.repository.createAuditLog({
+        action: AUDIT_ACTION.AGGREGATE_DAILY_STATISTICS,
+        targetType: AUDIT_TARGET_TYPE.CRON_JOB,
+        targetId: CRON_JOB_NAMES.AGGREGATE_DAILY_STATISTICS,
+        details: {
+          status: CRON_JOB_STATUS.SUCCESS,
+          ...resultData,
+        },
+      });
+    }
+
+    return resultData;
+  }
+
+  async executeMediaOrphanCleanup(
+    params: {
+      unconfirmedMaxAgeHours?: number;
+      maxAgeHours?: number;
+      softDeletedRetentionDays?: number;
+      retentionDays?: number;
+    } = {},
+    options?: { skipAuditLog?: boolean },
+  ): Promise<Record<string, unknown>> {
+    const internalToken = envConfig.internalService.token.trim();
+    if (!internalToken) {
+      throw new AppError(
+        "INTERNAL_SERVICE_TOKEN chưa được cấu hình để gọi media-service",
+        503,
+        ERROR_CODE.SERVICE_UNAVAILABLE,
+      );
+    }
+
+    const unconfirmedMaxAgeHours =
+      typeof params.unconfirmedMaxAgeHours === "number"
+        ? params.unconfirmedMaxAgeHours
+        : typeof params.maxAgeHours === "number"
+          ? params.maxAgeHours
+          : DEFAULT_UNCONFIRMED_UPLOAD_MAX_AGE_HOURS;
+    const softDeletedRetentionDays =
+      typeof params.softDeletedRetentionDays === "number"
+        ? params.softDeletedRetentionDays
+        : typeof params.retentionDays === "number"
+          ? params.retentionDays
+          : DEFAULT_AUDIT_LOG_RETENTION_DAYS;
+
+    if (
+      !Number.isFinite(softDeletedRetentionDays) ||
+      softDeletedRetentionDays < 30
+    ) {
+      throw new AppError(
+        "Thời gian lưu giữ tệp đã xóa mềm tối thiểu phải từ 30 ngày để bảo vệ bằng chứng kiểm toán",
+        400,
+        ERROR_CODE.VALIDATION_ERROR,
+      );
+    }
+
+    const baseUrl = envConfig.media.serviceUrl.replace(/\/+$/, "");
+    const response = await this.internalFetch(
+      `${baseUrl}/api/v1/files/internal/cleanup`,
+      {
+        method: "POST",
+        headers: this.buildInternalHeaders(true),
+        body: JSON.stringify({
+          unconfirmedMaxAgeHours,
+          softDeletedRetentionDays,
+        }),
+        signal: AbortSignal.timeout(15_000),
+      },
+    );
+
+    const parsed = (await response.json().catch(() => null)) as {
+      data?: Record<string, unknown>;
+      message?: string;
+    } | null;
+
+    if (!response.ok) {
+      throw new AppError(
+        parsed?.message ||
+          `media-service cleanup trả về mã lỗi ${response.status}`,
+        502,
+        ERROR_CODE.BAD_GATEWAY,
+      );
+    }
+
+    const resultData = parsed?.data || { ok: true };
+    if (!options?.skipAuditLog) {
+      this.recordExecution(
+        CRON_JOB_NAMES.CLEANUP_MEDIA_ORPHAN_FILES,
+        CRON_JOB_STATUS.SUCCESS,
+      );
+      await this.repository.createAuditLog({
+        action: AUDIT_ACTION.CLEANUP_ORPHAN_FILES,
+        targetType: AUDIT_TARGET_TYPE.CRON_JOB,
+        targetId: CRON_JOB_NAMES.CLEANUP_MEDIA_ORPHAN_FILES,
+        details: {
+          status: CRON_JOB_STATUS.SUCCESS,
+          ...resultData,
+        },
+      });
+    }
+
+    return resultData;
+  }
+
   /**
    * 4. Tổng hợp hoạt động định kỳ (Hàng ngày / Hàng tuần) và gửi email báo cáo tới Quản trị viên
    */
@@ -699,6 +1215,7 @@ export class CronService {
     period: "DAILY" | "WEEKLY";
     skipAuditLog?: boolean;
   }): Promise<{
+    status: CronJobStatus;
     period: "DAILY" | "WEEKLY";
     startDate: string;
     endDate: string;
@@ -717,8 +1234,15 @@ export class CronService {
     const { startOfDay: startDate } = getVietnamDayRange(startDateStr);
     const { endOfDay: endDate } = getVietnamDayRange(endDateStr);
 
-    const stats = await this.repository.getActivityStats(startDate, endDate);
-    const admins = await this.repository.findAdminUsers();
+    const [localStats, reportingStats, admins] = await Promise.all([
+      this.repository.getActivityStats(startDate, endDate),
+      this.fetchReportingSummaryStats(startDateStr, endDateStr),
+      this.repository.findAdminUsers(),
+    ]);
+    const stats = {
+      ...localStats,
+      ...reportingStats,
+    };
 
     const periodText = options.period === "WEEKLY" ? "Hàng tuần" : "Hàng ngày";
     let sentCount = 0;
@@ -788,6 +1312,7 @@ export class CronService {
     }
 
     return {
+      status: digestStatus,
       period: options.period,
       startDate: startDate.toISOString(),
       endDate: endDate.toISOString(),
@@ -825,6 +1350,7 @@ export class CronService {
       ? CRON_TRIGGER_SOURCE.MANUAL
       : CRON_TRIGGER_SOURCE.SCHEDULED;
 
+    const lock = await this.acquireExecutionLock(jobName);
     const startTime = Date.now();
     let executionData: Record<string, unknown> | undefined;
 
@@ -845,9 +1371,17 @@ export class CronService {
             typeof effectiveParams["maxAgeHours"] === "number"
               ? effectiveParams["maxAgeHours"]
               : DEFAULT_UNCONFIRMED_UPLOAD_MAX_AGE_HOURS;
-          executionData = await this.executeUploadsCleanup(hours, {
+          const uploadsRes = await this.executeUploadsCleanup(hours, {
             skipAuditLog: true,
           });
+          executionData = uploadsRes;
+          if (uploadsRes.failedCount > 0 && uploadsRes.deletedCount === 0) {
+            throw new AppError(
+              `Dọn dẹp tệp upload rác thất bại hoàn toàn (${uploadsRes.failedCount} tệp lỗi)`,
+              502,
+              ERROR_CODE.BAD_GATEWAY,
+            );
+          }
           break;
         }
         case CRON_JOB_NAMES.CLEANUP_EXPIRED_TOKENS: {
@@ -857,22 +1391,84 @@ export class CronService {
           break;
         }
         case CRON_JOB_NAMES.DAILY_SUMMARY_DIGEST: {
-          executionData = await this.executeSummaryDigest({
+          const digestRes = await this.executeSummaryDigest({
             period: "DAILY",
             skipAuditLog: true,
           });
+          executionData = digestRes;
+          if (digestRes.status === CRON_JOB_STATUS.FAILED) {
+            throw new AppError(
+              `Gửi báo cáo tổng hợp hàng ngày thất bại (${digestRes.failedCount} lỗi)`,
+              502,
+              ERROR_CODE.BAD_GATEWAY,
+            );
+          }
           break;
         }
         case CRON_JOB_NAMES.WEEKLY_SUMMARY_DIGEST: {
-          executionData = await this.executeSummaryDigest({
+          const digestRes = await this.executeSummaryDigest({
             period: "WEEKLY",
             skipAuditLog: true,
           });
+          executionData = digestRes;
+          if (digestRes.status === CRON_JOB_STATUS.FAILED) {
+            throw new AppError(
+              `Gửi báo cáo tổng hợp hàng tuần thất bại (${digestRes.failedCount} lỗi)`,
+              502,
+              ERROR_CODE.BAD_GATEWAY,
+            );
+          }
+          break;
+        }
+        case CRON_JOB_NAMES.AGGREGATE_DAILY_STATISTICS: {
+          executionData = await this.executeDailyReportingRollup(
+            {
+              siteId:
+                typeof effectiveParams["siteId"] === "string"
+                  ? effectiveParams["siteId"]
+                  : undefined,
+              statDate:
+                typeof effectiveParams["statDate"] === "string"
+                  ? effectiveParams["statDate"]
+                  : undefined,
+            },
+            { skipAuditLog: true },
+          );
+          break;
+        }
+        case CRON_JOB_NAMES.CLEANUP_MEDIA_ORPHAN_FILES: {
+          executionData = await this.executeMediaOrphanCleanup(
+            {
+              unconfirmedMaxAgeHours:
+                typeof effectiveParams["unconfirmedMaxAgeHours"] === "number"
+                  ? effectiveParams["unconfirmedMaxAgeHours"]
+                  : undefined,
+              maxAgeHours:
+                typeof effectiveParams["maxAgeHours"] === "number"
+                  ? effectiveParams["maxAgeHours"]
+                  : undefined,
+              softDeletedRetentionDays:
+                typeof effectiveParams["softDeletedRetentionDays"] === "number"
+                  ? effectiveParams["softDeletedRetentionDays"]
+                  : undefined,
+              retentionDays:
+                typeof effectiveParams["retentionDays"] === "number"
+                  ? effectiveParams["retentionDays"]
+                  : undefined,
+            },
+            { skipAuditLog: true },
+          );
           break;
         }
       }
     } catch (err: any) {
-      if (!(err instanceof AppError && err.code === ERROR_CODE.VALIDATION_ERROR)) {
+      if (
+        !(
+          err instanceof AppError &&
+          (err.code === ERROR_CODE.VALIDATION_ERROR ||
+            err.code === ERROR_CODE.IDEMPOTENCY_CONFLICT)
+        )
+      ) {
         this.recordExecution(jobName, CRON_JOB_STATUS.FAILED);
         await this.repository
           .createAuditLog({
@@ -886,6 +1482,7 @@ export class CronService {
               params: effectiveParams,
               durationMs: Date.now() - startTime,
               error: err?.message || "Cron job execution failed",
+              ...(executionData ? { partialResult: executionData } : {}),
             },
             ipAddress: actorContext?.ipAddress,
             userAgent: actorContext?.userAgent,
@@ -893,6 +1490,8 @@ export class CronService {
           .catch(() => {});
       }
       throw err;
+    } finally {
+      await this.releaseExecutionLock(lock);
     }
 
     const durationMs = Date.now() - startTime;

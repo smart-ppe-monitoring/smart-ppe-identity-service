@@ -126,7 +126,11 @@ export class AuditController {
     next: NextFunction,
   ) => {
     try {
-      const result = await this.service.exportLogs(req.query);
+      const result = await this.service.exportLogs(req.query, {
+        actorId: req.user?.id,
+        ipAddress: req.ip || req.socket?.remoteAddress,
+        userAgent: req.headers?.["user-agent"],
+      });
 
       if (result.format === "csv") {
         res.setHeader("Content-Type", result.contentType);

@@ -66,4 +66,10 @@ export interface ActivitySummaryStatsDto {
   emailsSentCount: number;
   webhookDeliveriesCount: number;
   auditLogsCount: number;
+  totalIncidents?: number;
+  openIncidents?: number;
+  resolvedIncidents?: number;
+  trueViolations?: number;
+  falseAlarms?: number;
+  complianceRate?: number;
 }

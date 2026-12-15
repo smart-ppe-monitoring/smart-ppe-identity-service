@@ -1,5 +1,7 @@
 import { Request, Response, NextFunction } from "express";
 import { maintenanceService, MaintenanceService } from "./maintenance.service";
+import { extractTokenFromRequest } from "../../middlewares/auth.middleware";
+import { getClientIp } from "../../common/helpers/ip.helper";
 
 export class MaintenanceController {
   constructor(private service: MaintenanceService = maintenanceService) {}
@@ -26,7 +28,11 @@ export class MaintenanceController {
     next: NextFunction,
   ): Promise<void> => {
     try {
-      const status = await this.service.getPublicStatus();
+      const status = await this.service.getPublicStatus({
+        clientIp: getClientIp(req),
+        token: extractTokenFromRequest(req) ?? undefined,
+        user: req.user,
+      });
       res.json({
         success: true,
         data: status,

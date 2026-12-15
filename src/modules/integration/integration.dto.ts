@@ -65,9 +65,3 @@ export interface WebhookDeliveryDto {
   deliveredAt?: Date | null;
   createdAt: Date;
 }
-
-export interface TriggerJobDto {
-  taskName: string;
-  data: Record<string, unknown>;
-  simulateError?: boolean;
-}

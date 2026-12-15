@@ -20,7 +20,7 @@ export class SystemConfigController {
 
   private async canViewSensitiveConfigs(req: Request): Promise<boolean> {
     if (!req.user) {
-      return true;
+      return false;
     }
     if (req.user.role === ROLES.ADMIN || req.user.role === "ADMIN") {
       return true;

@@ -81,7 +81,7 @@ export const DEFAULT_SYSTEM_CONFIGS = [
   {
     key: FEATURE_FLAGS.SOCIAL_LOGIN_ENABLED,
     value: true,
-    description: "Bật tính năng đăng nhập mạng xã hội (Google, Zalo)",
+    description: "Bật tính năng đăng nhập mạng xã hội (Google)",
     category: SYSTEM_CONFIG_CATEGORY.FEATURE_FLAG,
     isPublic: true,
   },

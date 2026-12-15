@@ -44,6 +44,7 @@ export class PermissionCacheService {
   private redisPublisher?: IORedis;
   private redisSubscriber?: IORedis;
   private isRedisAvailable = false;
+  private cleanupTimer?: ReturnType<typeof setInterval>;
 
   constructor() {
     if (!isTestEnv && envConfig.redis.enabled) {
@@ -51,7 +52,7 @@ export class PermissionCacheService {
     }
 
     // Periodically clean up expired role and user caches
-    setInterval(
+    this.cleanupTimer = setInterval(
       () => {
         const now = Date.now();
         for (const [roleId, entry] of this.cache.entries()) {
@@ -66,7 +67,8 @@ export class PermissionCacheService {
         }
       },
       5 * 60 * 1000,
-    ).unref();
+    );
+    this.cleanupTimer.unref();
   }
 
   private initRedisPubSub(): void {
@@ -293,6 +295,10 @@ export class PermissionCacheService {
   }
 
   async close(): Promise<void> {
+    if (this.cleanupTimer) {
+      clearInterval(this.cleanupTimer);
+      this.cleanupTimer = undefined;
+    }
     this.cache.clear();
     this.userCache.clear();
     if (this.redisSubscriber) {

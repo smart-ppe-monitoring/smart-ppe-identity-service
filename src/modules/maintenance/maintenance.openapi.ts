@@ -30,6 +30,7 @@ export function registerMaintenanceOpenApi(): void {
                 message: z.string(),
                 startAt: z.string().datetime().nullable(),
                 estimatedEndAt: z.string().datetime().nullable(),
+                canBypass: z.boolean().optional(),
               }),
             }),
           },

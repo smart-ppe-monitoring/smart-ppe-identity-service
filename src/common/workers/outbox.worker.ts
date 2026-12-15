@@ -28,6 +28,7 @@ export class OutboxWorker {
     this.intervalId = setInterval(() => {
       this.process();
     }, intervalMs);
+    this.intervalId.unref();
   }
 
   async stop(): Promise<void> {

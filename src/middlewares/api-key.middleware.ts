@@ -4,7 +4,6 @@ import { AppError } from "../common/errors/app-error";
 import { ERROR_CODE } from "../common/errors/error-code";
 import { hashApiKey } from "../common/helpers/crypto.helper";
 import { API_KEY_HEADER } from "../common/constants/integration.constant";
-import { isIpInWhitelist } from "../common/helpers/ip.helper";
 
 const integrationRepository = new IntegrationRepository();
 
@@ -62,26 +61,6 @@ export async function apiKeyAuthMiddleware(
         ),
       );
       return;
-    }
-
-    // Trích xuất client IP an toàn từ req.ip || req.socket?.remoteAddress và loại bỏ prefix ::ffff: (chống IP Whitelist Spoofing qua header x-forwarded-for giả mạo)
-    const rawClientIp = req.ip || req.socket?.remoteAddress || "";
-    const clientIp = rawClientIp.replace(/^::ffff:/, "");
-
-    // Kiểm tra IP Whitelist nếu API Key cấu hình danh sách IP cho phép
-    const ipWhitelist =
-      (apiKey as any).ipWhitelist || (apiKey as any).allowedIps;
-    if (Array.isArray(ipWhitelist) && ipWhitelist.length > 0) {
-      if (!isIpInWhitelist(clientIp, ipWhitelist)) {
-        next(
-          new AppError(
-            "Địa chỉ IP không được phép sử dụng API Key này",
-            403,
-            ERROR_CODE.FORBIDDEN,
-          ),
-        );
-        return;
-      }
     }
 
     // Cập nhật lastUsedAt asynchronously có throttle (5 phút) tránh write-lock DB liên tục

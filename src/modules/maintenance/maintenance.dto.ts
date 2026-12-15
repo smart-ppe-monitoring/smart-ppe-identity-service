@@ -7,6 +7,7 @@ export interface PublicMaintenanceStatusDto {
   message: string;
   startAt: string | null;
   estimatedEndAt: string | null;
+  canBypass: boolean;
 }
 
 export interface EnableMaintenanceDto {

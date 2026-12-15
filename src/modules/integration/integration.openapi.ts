@@ -8,7 +8,6 @@ import {
   webhookIdParamSchema,
   deliveryIdParamSchema,
   listDeliveriesQuerySchema,
-  triggerJobSchema,
 } from "./integration.validation";
 import { z } from "zod";
 
@@ -17,7 +16,6 @@ export function registerIntegrationOpenApi(): void {
   openapiRegistry.register("ToggleApiKeyRequest", toggleApiKeySchema);
   openapiRegistry.register("CreateWebhookRequest", createWebhookSchema);
   openapiRegistry.register("UpdateWebhookRequest", updateWebhookSchema);
-  openapiRegistry.register("TriggerJobRequest", triggerJobSchema);
 
   // ── API Keys ────────────────────────────────────────────────────────────────
 
@@ -397,42 +395,6 @@ export function registerIntegrationOpenApi(): void {
         description:
           "Không có quyền WEBHOOK_MANAGE hoặc feature.webhooks.enabled đang tắt",
       },
-    },
-  });
-
-  // ── Third-Party Integration Endpoint ─────────────────────────────────────────
-
-  // POST /integration/jobs/trigger
-  openapiRegistry.registerPath({
-    method: "post",
-    path: "/integration/jobs/trigger",
-    tags: ["Integrations — Third-Party API"],
-    summary: "Kích hoạt Background Job từ bên thứ ba (Xác thực bằng X-API-Key)",
-    security: [{ ApiKeyAuth: [] }],
-    request: {
-      body: { content: { "application/json": { schema: triggerJobSchema } } },
-    },
-    responses: {
-      202: {
-        description: "Job được chấp nhận và đưa vào hàng đợi BullMQ",
-        content: {
-          "application/json": {
-            schema: z.object({
-              success: z.boolean().openapi({ example: true }),
-              message: z
-                .string()
-                .openapi({ example: "Job triggered successfully" }),
-              data: z.object({
-                jobId: z.string(),
-                jobType: z.string(),
-                status: z.string().openapi({ example: "QUEUED" }),
-                enqueuedAt: z.string().datetime(),
-              }),
-            }),
-          },
-        },
-      },
-      401: { description: "API Key không hợp lệ hoặc đã hết hạn" },
     },
   });
 }

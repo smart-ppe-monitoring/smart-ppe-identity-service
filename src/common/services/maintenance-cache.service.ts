@@ -8,6 +8,18 @@ import {
 } from "../constants/maintenance.constant";
 import { maintenanceRepository } from "../../modules/maintenance/maintenance.repository";
 
+function normalizePayloadStringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return Array.from(
+    new Set(
+      value
+        .filter((item): item is string => typeof item === "string")
+        .map((item) => item.trim())
+        .filter(Boolean),
+    ),
+  );
+}
+
 export interface SharedMaintenancePayload {
   enabled: boolean;
   status: string;
@@ -15,6 +27,9 @@ export interface SharedMaintenancePayload {
   message: string;
   startAt: string | null;
   estimatedEndAt: string | null;
+  bypassRoles: string[];
+  bypassPermissions: string[];
+  bypassIps: string[];
 }
 
 export interface MaintenanceRedisClient {
@@ -34,6 +49,9 @@ export function serializeMaintenancePayload(
     estimatedEndAt: config.estimatedEndAt
       ? new Date(config.estimatedEndAt).toISOString()
       : null,
+    bypassRoles: normalizePayloadStringList(config.bypassRoles),
+    bypassPermissions: normalizePayloadStringList(config.bypassPermissions),
+    bypassIps: normalizePayloadStringList(config.bypassIps),
   };
 }
 
@@ -69,11 +87,8 @@ export class MaintenanceCacheService {
         enableReadyCheck: false,
         lazyConnect: true,
         retryStrategy: (times: number) => {
-          if (times > 2) {
-            this.isRedisAvailable = false;
-            return null; // Stop retrying after 2 failed attempts
-          }
-          return Math.min(times * 200, 500);
+          this.isRedisAvailable = false;
+          return Math.min(times * 500, 10_000);
         },
       };
 
@@ -99,8 +114,28 @@ export class MaintenanceCacheService {
         });
       });
 
+      this.redisSubscriber.on("ready", () => {
+        this.isRedisAvailable = true;
+      });
+
+      this.redisSubscriber.on("close", () => {
+        this.isRedisAvailable = false;
+      });
+
+      this.redisSubscriber.on("end", () => {
+        this.isRedisAvailable = false;
+      });
+
       this.redisPublisher.on("ready", () => {
         this.isRedisAvailable = true;
+      });
+
+      this.redisPublisher.on("close", () => {
+        this.isRedisAvailable = false;
+      });
+
+      this.redisPublisher.on("end", () => {
+        this.isRedisAvailable = false;
       });
 
       this.redisSubscriber.on("message", (channel, message) => {

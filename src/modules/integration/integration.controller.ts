@@ -257,23 +257,4 @@ export class IntegrationController {
       next(error);
     }
   };
-
-  // ── Third-Party Job Demo (Auth via API Key) ──────────────────────────────────
-  triggerDemoJob = async (
-    req: Request,
-    res: Response,
-    next: NextFunction,
-  ): Promise<void> => {
-    try {
-      const result = await this.service.triggerDemoJob(req.user.id, req.body);
-      res.status(202).json({
-        success: true,
-        data: result,
-        message:
-          "Job accepted and processing. Callback will be sent to registered webhooks upon completion.",
-      });
-    } catch (error) {
-      next(error);
-    }
-  };
 }

@@ -24,7 +24,21 @@ import { ROLES } from "../../common/constants/role.constant";
 import { PERMISSIONS } from "../../common/constants/permission.constant";
 import { AppError } from "../../common/errors/app-error";
 import { ERROR_CODE } from "../../common/errors/error-code";
-import { isValidIpOrCidr } from "../../common/helpers/ip.helper";
+import { isValidIpOrCidr, isIpInWhitelist } from "../../common/helpers/ip.helper";
+import { jwtKeyService } from "../../common/services/jwt-key.service";
+import { permissionCacheService } from "../../common/services/permission-cache.service";
+import { tokenRevocationService } from "../../common/services/token-revocation.service";
+
+export interface PublicMaintenanceCallerContext {
+  clientIp?: string;
+  token?: string;
+  user?: {
+    id: string;
+    role?: string;
+    roleId?: string;
+    iat?: number;
+  };
+}
 
 export class MaintenanceService {
   constructor(
@@ -74,8 +88,114 @@ export class MaintenanceService {
     return config;
   }
 
-  async getPublicStatus(key = "DEFAULT"): Promise<PublicMaintenanceStatusDto> {
+  private async resolveCanBypass(
+    config: Awaited<ReturnType<MaintenanceCacheService["getConfig"]>>,
+    context?: PublicMaintenanceCallerContext,
+  ): Promise<boolean> {
+    if (!config.enabled && config.status === MAINTENANCE_STATUS.ONLINE) {
+      return true;
+    }
+
+    const bypassIps = Array.isArray((config as any).bypassIps)
+      ? ((config as any).bypassIps as string[])
+      : [];
+    if (
+      context?.clientIp &&
+      bypassIps.length > 0 &&
+      isIpInWhitelist(context.clientIp, bypassIps)
+    ) {
+      return true;
+    }
+
+    let candidateUser = context?.user;
+    let tokenIat = candidateUser?.iat;
+
+    if (!candidateUser && context?.token) {
+      try {
+        const payload = jwtKeyService.verifyAccessToken(context.token) as {
+          id: string;
+          role?: string;
+          roleId?: string;
+          iat?: number;
+        };
+        candidateUser = {
+          id: payload.id,
+          role: payload.role,
+          roleId: payload.roleId,
+          iat: payload.iat,
+        };
+        tokenIat = payload.iat;
+      } catch {
+        return false;
+      }
+    }
+
+    if (!candidateUser?.id) {
+      return false;
+    }
+
+    try {
+      const userState = await permissionCacheService.getUserState(
+        candidateUser.id,
+      );
+      if (!userState || !userState.isActive || userState.deletedAt) {
+        return false;
+      }
+
+      const isRevoked = await tokenRevocationService.isTokenRevoked({
+        userId: candidateUser.id,
+        roleId: userState.roleId ?? candidateUser.roleId,
+        iat: tokenIat,
+      });
+      if (isRevoked) {
+        return false;
+      }
+
+      const bypassRoles = (
+        Array.isArray(config.bypassRoles)
+          ? (config.bypassRoles as string[])
+          : ["ADMIN"]
+      ).map((role) => String(role).trim().toUpperCase());
+
+      const effectiveRole = String(
+        userState.roleName ?? candidateUser.role ?? "",
+      )
+        .trim()
+        .toUpperCase();
+      if (effectiveRole && bypassRoles.includes(effectiveRole)) {
+        return true;
+      }
+
+      const effectiveRoleId = userState.roleId ?? candidateUser.roleId;
+      if (!effectiveRoleId) {
+        return false;
+      }
+
+      const bypassPermissions = Array.isArray(config.bypassPermissions)
+        ? (config.bypassPermissions as string[])
+        : ["MAINTENANCE_MANAGE", "MAINTENANCE_BYPASS"];
+      const userPermissions =
+        await permissionCacheService.getRolePermissions(effectiveRoleId);
+
+      return bypassPermissions.some((perm) => userPermissions.has(perm));
+    } catch {
+      return false;
+    }
+  }
+
+  async getPublicStatus(
+    keyOrContext: string | PublicMaintenanceCallerContext = "DEFAULT",
+    maybeContext?: PublicMaintenanceCallerContext,
+  ): Promise<PublicMaintenanceStatusDto> {
+    const key = typeof keyOrContext === "string" ? keyOrContext : "DEFAULT";
+    const context =
+      typeof keyOrContext === "object" && keyOrContext !== null
+        ? keyOrContext
+        : maybeContext;
+
     const config = await this.cacheService.getConfig(key);
+    const canBypass = await this.resolveCanBypass(config, context);
+
     return {
       enabled: config.enabled,
       status: config.status as MaintenanceStatus,
@@ -85,6 +205,7 @@ export class MaintenanceService {
       estimatedEndAt: config.estimatedEndAt
         ? config.estimatedEndAt.toISOString()
         : null,
+      canBypass,
     };
   }
 

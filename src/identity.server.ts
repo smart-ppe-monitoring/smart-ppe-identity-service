@@ -12,6 +12,7 @@ import app from "./identity.app";
 import { envConfig } from "./config/env.config";
 import { webhookQueue } from "./common/queues/webhook.queue";
 import { cronQueue } from "./common/queues/cron.queue";
+import { cronService } from "./modules/cron/cron.service";
 import { maintenanceCacheService } from "./common/services/maintenance-cache.service";
 import { systemConfigService } from "./modules/system-config/system-config.service";
 import { sseManagerService } from "./common/services/sse-manager.service";
@@ -38,6 +39,10 @@ export const server = app.listen(PORT, async () => {
   // Ensure default system configs and feature flags are seeded
   await systemConfigService.ensureDefaultConfigs().catch((err) => {
     console.warn("[SystemConfig] Failed to seed default configs:", err.message);
+  });
+
+  await maintenanceCacheService.warmUp().catch((err) => {
+    console.warn("[MaintenanceCache] Failed to warm up cache:", err.message);
   });
 });
 
@@ -84,6 +89,7 @@ export async function handleApiShutdown(signal: string): Promise<void> {
     await sseManagerService.close();
     await webhookQueue.close();
     await cronQueue.close();
+    await cronService.close();
     await maintenanceCacheService.close();
     await systemConfigService.close();
     await permissionCacheService.close();

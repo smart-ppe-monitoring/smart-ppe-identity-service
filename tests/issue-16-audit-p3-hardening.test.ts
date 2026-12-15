@@ -36,9 +36,10 @@ import {
 } from "../src/modules/users/user.validation";
 import { SystemConfigService } from "../src/modules/system-config/system-config.service";
 import { SystemConfigController } from "../src/modules/system-config/system-config.controller";
+import { apiKeyAuthMiddleware } from "../src/middlewares/api-key.middleware";
+import { requireAnyPermission } from "../src/middlewares/permission.middleware";
 import integrationRouter from "../src/modules/integration/integration.route";
 import { IntegrationRepository } from "../src/modules/integration/integration.repository";
-import { integrationService } from "../src/modules/integration/integration.service";
 
 describe("Issue #16: Audit P3 Hardening Regression Suite", () => {
   const siteA = "018f0000-0000-7000-8000-0000000000a1";
@@ -889,27 +890,25 @@ describe("Issue #16: Audit P3 Hardening Regression Suite", () => {
   });
 
   // ── Test 8 ────────────────────────────────────────────────────────────────
-  describe("8. API Key Permission Scoping on POST /api/v1/integration/jobs/trigger", () => {
-    it("blocks empty permissions: [] API key (403) and allows WEBHOOK_MANAGE / API_KEY_MANAGE key (202)", async () => {
+  describe("8. Removed Demo Trigger Route & Scoped API Key Enforcement", () => {
+    it("returns 404 for removed POST /api/v1/integration/jobs/trigger and enforces scoped permissions without ADMIN bypass", async () => {
       const originalFindByKeyHash =
         IntegrationRepository.prototype.findApiKeyByKeyHash;
       const originalUpdateLastUsed =
         IntegrationRepository.prototype.updateApiKeyLastUsed;
-      const originalTriggerDemoJob = integrationService.triggerDemoJob;
 
       let activePerms: string[] = [];
-      let jobCalls = 0;
+      let handlerCalls = 0;
 
       IntegrationRepository.prototype.findApiKeyByKeyHash = async () =>
         ({
           id: "ak-test-1",
-          name: "Playground Key",
+          name: "Scoped Key",
           prefix: "ak_test",
           permissions: activePerms,
           isActive: true,
           expiresAt: null,
           lastUsedAt: new Date(),
-          ipWhitelist: [],
           user: {
             id: "u-admin-owner",
             email: "owner@ppe.vn",
@@ -921,14 +920,22 @@ describe("Issue #16: Audit P3 Hardening Regression Suite", () => {
         }) as any;
       IntegrationRepository.prototype.updateApiKeyLastUsed = async () =>
         ({}) as any;
-      integrationService.triggerDemoJob = async () => {
-        jobCalls += 1;
-        return { jobId: "demo-job-1", accepted: true } as any;
-      };
 
       const testApp = express();
       testApp.use(express.json());
       testApp.use("/api/v1/integration", integrationRouter);
+      testApp.post(
+        "/api/v1/scoped-test",
+        apiKeyAuthMiddleware,
+        requireAnyPermission(
+          PERMISSIONS.WEBHOOK_MANAGE,
+          PERMISSIONS.API_KEY_MANAGE,
+        ),
+        (_req, res) => {
+          handlerCalls += 1;
+          res.status(200).json({ success: true });
+        },
+      );
       testApp.use(errorMiddleware);
 
       const server = http.createServer(testApp);
@@ -938,60 +945,70 @@ describe("Issue #16: Audit P3 Hardening Regression Suite", () => {
       const port = (server.address() as AddressInfo).port;
 
       try {
+        // Removed demo endpoint must return 404
+        const resRemoved = await fetch(
+          `http://127.0.0.1:${port}/api/v1/integration/jobs/trigger`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ taskName: "sync_report" }),
+          },
+        );
+        assert.equal(resRemoved.status, 404);
+
         // Empty API key permissions must fail with 403 (no ADMIN bypass for API keys!)
         activePerms = [];
         const resEmpty = await fetch(
-          `http://127.0.0.1:${port}/api/v1/integration/jobs/trigger`,
+          `http://127.0.0.1:${port}/api/v1/scoped-test`,
           {
             method: "POST",
             headers: {
               "Content-Type": "application/json",
               "X-API-Key": "ak_empty_perms_secret",
             },
-            body: JSON.stringify({ taskName: "sync_report" }),
+            body: JSON.stringify({}),
           },
         );
         assert.equal(resEmpty.status, 403);
-        assert.equal(jobCalls, 0);
+        assert.equal(handlerCalls, 0);
 
-        // API key with WEBHOOK_MANAGE passes 202
+        // API key with WEBHOOK_MANAGE passes 200
         activePerms = [PERMISSIONS.WEBHOOK_MANAGE];
         const resWebhook = await fetch(
-          `http://127.0.0.1:${port}/api/v1/integration/jobs/trigger`,
+          `http://127.0.0.1:${port}/api/v1/scoped-test`,
           {
             method: "POST",
             headers: {
               "Content-Type": "application/json",
               "X-API-Key": "ak_webhook_perms_secret",
             },
-            body: JSON.stringify({ taskName: "sync_report" }),
+            body: JSON.stringify({}),
           },
         );
-        assert.equal(resWebhook.status, 202);
-        assert.equal(jobCalls, 1);
+        assert.equal(resWebhook.status, 200);
+        assert.equal(handlerCalls, 1);
 
-        // API key with API_KEY_MANAGE passes 202
+        // API key with API_KEY_MANAGE passes 200
         activePerms = [PERMISSIONS.API_KEY_MANAGE];
         const resApiKeyMgr = await fetch(
-          `http://127.0.0.1:${port}/api/v1/integration/jobs/trigger`,
+          `http://127.0.0.1:${port}/api/v1/scoped-test`,
           {
             method: "POST",
             headers: {
               "Content-Type": "application/json",
               "X-API-Key": "ak_manager_perms_secret",
             },
-            body: JSON.stringify({ taskName: "sync_report" }),
+            body: JSON.stringify({}),
           },
         );
-        assert.equal(resApiKeyMgr.status, 202);
-        assert.equal(jobCalls, 2);
+        assert.equal(resApiKeyMgr.status, 200);
+        assert.equal(handlerCalls, 2);
       } finally {
         await new Promise<void>((resolve) => server.close(() => resolve()));
         IntegrationRepository.prototype.findApiKeyByKeyHash =
           originalFindByKeyHash;
         IntegrationRepository.prototype.updateApiKeyLastUsed =
           originalUpdateLastUsed;
-        integrationService.triggerDemoJob = originalTriggerDemoJob;
       }
     });
   });

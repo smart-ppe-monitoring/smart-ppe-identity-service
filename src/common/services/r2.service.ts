@@ -266,11 +266,11 @@ export class R2Service {
 
       return allObjects;
     } catch (err: any) {
-      console.warn(
+      console.error(
         "[R2Service] listObjects failed or bucket not accessible:",
-        err.message,
+        err?.message || err,
       );
-      return [];
+      throw err;
     }
   }
 

@@ -143,6 +143,11 @@ export const envSchema = z
     INCIDENT_SERVICE_STANDALONE: z.string().default("false"),
     INCIDENT_SERVICE_URL: z.string().default("http://localhost:8893"),
 
+    // ── Reporting & Analytics Service (Database-per-Service Architecture :8894)
+    REPORTING_PORT: z.coerce.number().int().positive().default(8894),
+    REPORTING_SERVICE_STANDALONE: z.string().default("false"),
+    REPORTING_SERVICE_URL: z.string().default("http://localhost:8894"),
+
 
 
     // ── Webhook ───────────────────────────────────────────────────────────────
@@ -231,24 +236,6 @@ export const envSchema = z
   .refine(
     (env) => {
       if (env.NODE_ENV !== "production") return true;
-      const tempSecret = (env.JWT_TEMP_SECRET || "").trim();
-      const lower = tempSecret.toLowerCase();
-      return (
-        tempSecret.length >= 32 &&
-        tempSecret !== env.JWT_REFRESH_SECRET.trim() &&
-        !lower.includes("change_me") &&
-        !lower.includes("default")
-      );
-    },
-    {
-      message:
-        "JWT_TEMP_SECRET must be explicitly set in production (>= 32 chars) and distinct from JWT_REFRESH_SECRET",
-      path: ["JWT_TEMP_SECRET"],
-    },
-  )
-  .refine(
-    (env) => {
-      if (env.NODE_ENV !== "production") return true;
       return (
         env.JWT_REFRESH_SECRET !== "default_refresh_secret" &&
         env.JWT_REFRESH_SECRET.length >= 32
@@ -258,24 +245,6 @@ export const envSchema = z
       message:
         "JWT_REFRESH_SECRET must be securely set in production and at least 32 characters long (không được để mặc định hoặc ngắn hơn 32 ký tự)",
       path: ["JWT_REFRESH_SECRET"],
-    },
-  )
-  .refine(
-    (env) => {
-      if (env.NODE_ENV !== "production") return true;
-      const tempSecret = (env.JWT_TEMP_SECRET || "").trim();
-      const lower = tempSecret.toLowerCase();
-      return (
-        tempSecret.length >= 32 &&
-        tempSecret !== env.JWT_REFRESH_SECRET.trim() &&
-        !lower.includes("change_me") &&
-        !lower.includes("default")
-      );
-    },
-    {
-      message:
-        "JWT_TEMP_SECRET must be explicitly set in production (>= 32 chars) and distinct from JWT_REFRESH_SECRET",
-      path: ["JWT_TEMP_SECRET"],
     },
   )
   .refine(
@@ -297,24 +266,6 @@ export const envSchema = z
   .refine(
     (env) => {
       if (env.NODE_ENV !== "production") return true;
-      const tempSecret = (env.JWT_TEMP_SECRET || "").trim();
-      const lower = tempSecret.toLowerCase();
-      return (
-        tempSecret.length >= 32 &&
-        tempSecret !== env.JWT_REFRESH_SECRET.trim() &&
-        !lower.includes("change_me") &&
-        !lower.includes("default")
-      );
-    },
-    {
-      message:
-        "JWT_TEMP_SECRET must be explicitly set in production (>= 32 chars) and distinct from JWT_REFRESH_SECRET",
-      path: ["JWT_TEMP_SECRET"],
-    },
-  )
-  .refine(
-    (env) => {
-      if (env.NODE_ENV !== "production") return true;
       const key = env.ENCRYPTION_KEY || env.APP_SECRET;
       return typeof key === "string" && key.length >= 32;
     },
@@ -322,24 +273,6 @@ export const envSchema = z
       message:
         "ENCRYPTION_KEY (or APP_SECRET) must be explicitly configured with at least 32 characters in production",
       path: ["ENCRYPTION_KEY"],
-    },
-  )
-  .refine(
-    (env) => {
-      if (env.NODE_ENV !== "production") return true;
-      const tempSecret = (env.JWT_TEMP_SECRET || "").trim();
-      const lower = tempSecret.toLowerCase();
-      return (
-        tempSecret.length >= 32 &&
-        tempSecret !== env.JWT_REFRESH_SECRET.trim() &&
-        !lower.includes("change_me") &&
-        !lower.includes("default")
-      );
-    },
-    {
-      message:
-        "JWT_TEMP_SECRET must be explicitly set in production (>= 32 chars) and distinct from JWT_REFRESH_SECRET",
-      path: ["JWT_TEMP_SECRET"],
     },
   )
   .refine(
@@ -358,24 +291,6 @@ export const envSchema = z
   .refine(
     (env) => {
       if (env.NODE_ENV !== "production") return true;
-      const tempSecret = (env.JWT_TEMP_SECRET || "").trim();
-      const lower = tempSecret.toLowerCase();
-      return (
-        tempSecret.length >= 32 &&
-        tempSecret !== env.JWT_REFRESH_SECRET.trim() &&
-        !lower.includes("change_me") &&
-        !lower.includes("default")
-      );
-    },
-    {
-      message:
-        "JWT_TEMP_SECRET must be explicitly set in production (>= 32 chars) and distinct from JWT_REFRESH_SECRET",
-      path: ["JWT_TEMP_SECRET"],
-    },
-  )
-  .refine(
-    (env) => {
-      if (env.NODE_ENV !== "production") return true;
       if (env.TURNSTILE_ENABLED === "true") {
         return (
           typeof env.TURNSTILE_SECRET_KEY === "string" &&
@@ -389,24 +304,6 @@ export const envSchema = z
       message:
         "TURNSTILE_SECRET_KEY must be securely configured with a real Cloudflare secret key when TURNSTILE_ENABLED=true in production (dummy test keys are not allowed)",
       path: ["TURNSTILE_SECRET_KEY"],
-    },
-  )
-  .refine(
-    (env) => {
-      if (env.NODE_ENV !== "production") return true;
-      const tempSecret = (env.JWT_TEMP_SECRET || "").trim();
-      const lower = tempSecret.toLowerCase();
-      return (
-        tempSecret.length >= 32 &&
-        tempSecret !== env.JWT_REFRESH_SECRET.trim() &&
-        !lower.includes("change_me") &&
-        !lower.includes("default")
-      );
-    },
-    {
-      message:
-        "JWT_TEMP_SECRET must be explicitly set in production (>= 32 chars) and distinct from JWT_REFRESH_SECRET",
-      path: ["JWT_TEMP_SECRET"],
     },
   )
   .refine(
@@ -431,24 +328,6 @@ export const envSchema = z
   .refine(
     (env) => {
       if (env.NODE_ENV !== "production") return true;
-      const tempSecret = (env.JWT_TEMP_SECRET || "").trim();
-      const lower = tempSecret.toLowerCase();
-      return (
-        tempSecret.length >= 32 &&
-        tempSecret !== env.JWT_REFRESH_SECRET.trim() &&
-        !lower.includes("change_me") &&
-        !lower.includes("default")
-      );
-    },
-    {
-      message:
-        "JWT_TEMP_SECRET must be explicitly set in production (>= 32 chars) and distinct from JWT_REFRESH_SECRET",
-      path: ["JWT_TEMP_SECRET"],
-    },
-  )
-  .refine(
-    (env) => {
-      if (env.NODE_ENV !== "production") return true;
       const secret =
         typeof env.GATEWAY_INTERNAL_SECRET === "string"
           ? env.GATEWAY_INTERNAL_SECRET.trim()
@@ -464,24 +343,6 @@ export const envSchema = z
       message:
         "GATEWAY_INTERNAL_SECRET bắt buộc phải được cấu hình (>= 32 ký tự và không dùng giá trị mẫu) trong môi trường production",
       path: ["GATEWAY_INTERNAL_SECRET"],
-    },
-  )
-  .refine(
-    (env) => {
-      if (env.NODE_ENV !== "production") return true;
-      const tempSecret = (env.JWT_TEMP_SECRET || "").trim();
-      const lower = tempSecret.toLowerCase();
-      return (
-        tempSecret.length >= 32 &&
-        tempSecret !== env.JWT_REFRESH_SECRET.trim() &&
-        !lower.includes("change_me") &&
-        !lower.includes("default")
-      );
-    },
-    {
-      message:
-        "JWT_TEMP_SECRET must be explicitly set in production (>= 32 chars) and distinct from JWT_REFRESH_SECRET",
-      path: ["JWT_TEMP_SECRET"],
     },
   )
   .refine(
@@ -665,6 +526,11 @@ export const envConfig = {
     port: _env.INCIDENT_PORT,
     standalone: _env.INCIDENT_SERVICE_STANDALONE === "true",
     serviceUrl: _env.INCIDENT_SERVICE_URL,
+  },
+  reporting: {
+    port: _env.REPORTING_PORT,
+    standalone: _env.REPORTING_SERVICE_STANDALONE === "true",
+    serviceUrl: _env.REPORTING_SERVICE_URL,
   },
   minio: {
     endpoint: _env.PPE_MINIO_ENDPOINT,

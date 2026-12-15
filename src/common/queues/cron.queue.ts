@@ -62,11 +62,7 @@ export class CronQueueService {
           this.queue = new Queue<CronJobData>(CRON_QUEUE_NAME, {
             connection: options.redisConnection,
             defaultJobOptions: {
-              attempts: 2,
-              backoff: {
-                type: "exponential",
-                delay: 5000,
-              },
+              attempts: 1,
               removeOnComplete: true,
               removeOnFail: false,
             },
@@ -136,13 +132,7 @@ export class CronQueueService {
         maxRetriesPerRequest: null,
         enableReadyCheck: false,
         lazyConnect: true,
-        retryStrategy: (times) => {
-          if (times > 2) {
-            this.isRedisAvailable = false;
-            return null;
-          }
-          return Math.min(times * 200, 500);
-        },
+        retryStrategy: (times) => Math.min(times * 500, 10_000),
       });
 
       this.attachRedisConnection(connection);
@@ -150,11 +140,7 @@ export class CronQueueService {
       const queueOptions: QueueOptions = {
         connection,
         defaultJobOptions: {
-          attempts: 2,
-          backoff: {
-            type: "exponential",
-            delay: 5000,
-          },
+          attempts: 1,
           removeOnComplete: true,
           removeOnFail: false,
         },
@@ -395,27 +381,6 @@ export class CronQueueService {
         err.message,
       );
     }
-  }
-
-  /**
-   * Đưa 1 job vào hàng đợi thực thi ngay lập tức
-   */
-  async triggerJob(
-    jobName: CronJobName,
-    params?: Record<string, unknown>,
-  ): Promise<{ jobId: string }> {
-    const data: CronJobData = {
-      jobName,
-      triggeredAt: new Date().toISOString(),
-      params,
-    };
-
-    if (this.queue && this.isRedisAvailable) {
-      const job = await this.queue.add(`manual:${jobName}`, data);
-      return { jobId: job.id || `manual-${Date.now()}` };
-    }
-
-    return { jobId: `direct-${Date.now()}` };
   }
 
   getQueueInstance(): Queue<CronJobData> | undefined {

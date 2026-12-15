@@ -14,7 +14,7 @@ export const createSystemConfigSchema = z.object({
       /^[a-z0-9_.-]+$/i,
       "Key must contain only letters, numbers, dots, hyphens, and underscores",
     ),
-  value: z.unknown({ required_error: "Value is required" }),
+  value: z.any().refine((val) => val !== undefined, "Value is required"),
   description: z.string().max(255).optional(),
   category: z
     .enum([
@@ -61,12 +61,19 @@ export const configIdParamSchema = createUuidParamSchema(
 );
 
 export const querySystemConfigsSchema = z.object({
-  category: z.string().optional(),
+  category: z
+    .enum([
+      SYSTEM_CONFIG_CATEGORY.GENERAL,
+      SYSTEM_CONFIG_CATEGORY.FEATURE_FLAG,
+      SYSTEM_CONFIG_CATEGORY.INTEGRATION,
+      SYSTEM_CONFIG_CATEGORY.SECURITY,
+    ])
+    .optional(),
   isPublic: z
     .enum(["true", "false"])
     .transform((val) => val === "true")
     .optional(),
-  search: z.string().optional(),
+  search: z.string().trim().max(100).optional(),
   page: z.coerce.number().int().positive().optional(),
   limit: z.coerce.number().int().positive().max(100).optional(),
 });

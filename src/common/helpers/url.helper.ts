@@ -2,6 +2,7 @@ import dns from "node:dns";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
+import { ipv6ToBigInt } from "./ip.helper";
 
 /**
  * URL & SSRF Helper
@@ -19,17 +20,17 @@ export function isPrivateOrReservedIp(ip: string): boolean {
   if (!ip || typeof ip !== "string") return true;
 
   const trimmed = ip.trim().toLowerCase();
+  const unbracketed =
+    trimmed.startsWith("[") && trimmed.endsWith("]")
+      ? trimmed.slice(1, -1).trim()
+      : trimmed;
 
-  // ── Xử lý IPv4-mapped IPv6 (e.g., "::ffff:127.0.0.1", "::ffff:10.0.0.1") ──
-  if (trimmed.startsWith("::ffff:")) {
-    const mappedIpv4 = trimmed.slice(7);
-    if (mappedIpv4.includes(".")) {
-      return isPrivateOrReservedIp(mappedIpv4);
-    }
+  if (!unbracketed || unbracketed.includes("%")) {
+    return true;
   }
 
   // ── IPv4 Check ──
-  const ipv4Parts = trimmed.split(".");
+  const ipv4Parts = unbracketed.split(".");
   if (ipv4Parts.length === 4 && ipv4Parts.every((p) => /^\d+$/.test(p))) {
     const [a, b, c, d] = ipv4Parts.map(Number);
     if (
@@ -70,25 +71,60 @@ export function isPrivateOrReservedIp(ip: string): boolean {
     return false;
   }
 
-  // ── IPv6 Check ──
-  const ipv6Clean =
-    trimmed.startsWith("[") && trimmed.endsWith("]")
-      ? trimmed.slice(1, -1)
-      : trimmed;
+  // ── IPv6 Check (RFC 6890 / IPv4-mapped / IPv4-compatible / Special-Use) ──
+  if (unbracketed.includes(":")) {
+    const v6 = ipv6ToBigInt(unbracketed);
+    if (v6 === null) {
+      return true;
+    }
 
-  if (ipv6Clean.includes(":")) {
-    // Loopback ::1
-    if (ipv6Clean === "::1" || ipv6Clean === "0:0:0:0:0:0:0:1") return true;
-    // Unspecified ::
-    if (ipv6Clean === "::" || ipv6Clean === "0:0:0:0:0:0:0:0") return true;
-    // ULA fc00::/7 — bắt đầu bằng fc hoặc fd
-    if (/^f[cd]/i.test(ipv6Clean)) return true;
-    // Link-local fe80::/10 — bắt đầu bằng fe8, fe9, fea, feb
-    if (/^fe[89ab]/i.test(ipv6Clean)) return true;
-    // Multicast ff00::/8 — bắt đầu bằng ff
-    if (/^ff/i.test(ipv6Clean)) return true;
-    // Documentation 2001:db8::/32
-    if (/^2001:0?db8/i.test(ipv6Clean)) return true;
+    // ::/128 (Unspecified) & ::1/128 (Loopback)
+    if (v6 === 0n || v6 === 1n) return true;
+
+    // ::/96 (IPv4-compatible IPv6) & ::ffff:0:0/96 (IPv4-mapped) & ::ffff:0:0:0/96 (IPv4-translated)
+    const upper96 = v6 >> 32n;
+    if (
+      upper96 === 0n ||
+      upper96 === 0xffffn ||
+      upper96 === 0xffff00000000n
+    ) {
+      const low32 = Number(v6 & 0xffffffffn);
+      const embeddedIpv4 = [
+        (low32 >>> 24) & 0xff,
+        (low32 >>> 16) & 0xff,
+        (low32 >>> 8) & 0xff,
+        low32 & 0xff,
+      ].join(".");
+      return isPrivateOrReservedIp(embeddedIpv4);
+    }
+
+    // 64:ff9b::/96 (NAT64 Well-Known) & 64:ff9b:1::/48 (NAT64 Local-Use)
+    if (upper96 === 0x0064ff9b0000000000000000n) return true;
+    if ((v6 >> 80n) === 0x0064ff9b0001n) return true;
+
+    // 100::/64 (Discard-Only)
+    if ((v6 >> 64n) === 0x0100000000000000n) return true;
+
+    // 2001::/23 (IETF Protocol Assignments incl. Teredo 2001::/32, Benchmarking 2001:2::/48)
+    if ((v6 >> 105n) === 0x100080n) return true;
+
+    // 2001:db8::/32 (Documentation)
+    if ((v6 >> 96n) === 0x20010db8n) return true;
+
+    // 2002::/16 (6to4 — can embed arbitrary private IPv4 targets)
+    if ((v6 >> 112n) === 0x2002n) return true;
+
+    // fc00::/7 (Unique Local Addresses)
+    if ((v6 >> 121n) === 0x7en) return true;
+
+    // fe80::/10 (Link-Local)
+    if ((v6 >> 118n) === 0x3fan) return true;
+
+    // fec0::/10 (Deprecated Site-Local)
+    if ((v6 >> 118n) === 0x3fbn) return true;
+
+    // ff00::/8 (Multicast)
+    if ((v6 >> 120n) === 0xffn) return true;
 
     return false;
   }

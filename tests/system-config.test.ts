@@ -675,18 +675,31 @@ describe("Issue #8: SystemConfig Audit Redaction, Branding Seed & Full DTO on GE
       );
     });
 
-    it("create should redact value for private or SECURITY configs and keep plaintext for public non-security configs", async () => {
+    it("create should reject isPublic=true on SECURITY configs, reject [REDACTED], and redact private config audit logs", async () => {
       await service.create({
         key: "internal.secret",
         value: "secret-123",
         category: SYSTEM_CONFIG_CATEGORY.GENERAL,
         isPublic: false,
       });
+      await assert.rejects(
+        () =>
+          service.create({
+            key: "security.public_flag",
+            value: "security-secret",
+            category: SYSTEM_CONFIG_CATEGORY.SECURITY,
+            isPublic: true,
+          }),
+        (err: any) =>
+          err instanceof AppError &&
+          err.statusCode === 400 &&
+          err.code === ERROR_CODE.VALIDATION_ERROR,
+      );
       await service.create({
-        key: "security.public_flag",
+        key: "security.private_flag",
         value: "security-secret",
         category: SYSTEM_CONFIG_CATEGORY.SECURITY,
-        isPublic: true,
+        isPublic: false,
       });
       await service.create({
         key: "app.banner",
@@ -725,6 +738,18 @@ describe("Issue #8: SystemConfig Audit Redaction, Branding Seed & Full DTO on GE
         SYSTEM_CONFIG_REDACTED_VALUE,
       );
 
+      // 1b. Reject overwriting sensitive value with [REDACTED] placeholder
+      await assert.rejects(
+        () =>
+          service.update("private.api_token", {
+            value: SYSTEM_CONFIG_REDACTED_VALUE,
+          }),
+        (err: any) =>
+          err instanceof AppError &&
+          err.statusCode === 400 &&
+          err.code === ERROR_CODE.VALIDATION_ERROR,
+      );
+
       // 2. Private metadata-only update omits value from updated payload
       await service.update("private.api_token", { description: "Rotated key" });
       const metaUpdateLog = auditLogs[auditLogs.length - 1];
@@ -734,12 +759,12 @@ describe("Issue #8: SystemConfig Audit Redaction, Branding Seed & Full DTO on GE
       );
       assert.strictEqual("value" in metaUpdateLog.details.updated, false);
 
-      // 3. SECURITY config even with isPublic=true
+      // 3. SECURITY config (isPublic=false) update
       await service.create({
         key: "security.policy",
         value: "policy-v1",
         category: SYSTEM_CONFIG_CATEGORY.SECURITY,
-        isPublic: true,
+        isPublic: false,
       });
       await service.update("security.policy", { value: "policy-v2" });
       const secUpdateLog = auditLogs[auditLogs.length - 1];

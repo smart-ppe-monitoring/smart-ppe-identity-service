@@ -26,6 +26,40 @@ import {
 } from "../../common/constants/date.constant";
 import { getVietnamDayRange } from "../../common/helpers/date.helper";
 import { buildTsQuery } from "../../common/helpers/fts.helper";
+import { SYSTEM_CONFIG_REDACTED_VALUE } from "../../common/constants/system-config.constant";
+
+const SENSITIVE_AUDIT_FIELD_REGEX =
+  /^(password|newPassword|oldPassword|passwordHash|token|accessToken|refreshToken|tempToken|verifyToken|resetToken|secret|apiKey|keyHash|twoFactorSecret|encryptedSecret|authorization|cookie|backupCodes|privateKey)$/i;
+
+export function redactSensitiveAuditFields(
+  input: unknown,
+  seen: WeakSet<object> = new WeakSet(),
+): unknown {
+  if (input === null || input === undefined || typeof input !== "object") {
+    return input;
+  }
+  if (input instanceof Date) {
+    return input.toISOString();
+  }
+  if (seen.has(input)) {
+    return "[CIRCULAR]";
+  }
+  seen.add(input);
+
+  if (Array.isArray(input)) {
+    return input.map((item) => redactSensitiveAuditFields(item, seen));
+  }
+
+  const out: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(input as Record<string, unknown>)) {
+    if (SENSITIVE_AUDIT_FIELD_REGEX.test(key)) {
+      out[key] = SYSTEM_CONFIG_REDACTED_VALUE;
+    } else {
+      out[key] = redactSensitiveAuditFields(val, seen);
+    }
+  }
+  return out;
+}
 
 export class AuditRepository {
   private readonly db = identityPrisma;
@@ -36,13 +70,18 @@ export class AuditRepository {
 
   // ── 1. Create Audit Log ────────────────────────────────────────────────────
   async createAuditLog(data: RecordAuditLogDto) {
+    const sanitizedDetails =
+      data.details !== undefined
+        ? (redactSensitiveAuditFields(data.details) as Prisma.InputJsonValue)
+        : undefined;
+
     return this.db.auditLog.create({
       data: {
         actorId: data.actorId ?? null,
         action: data.action,
         targetType: data.targetType,
         targetId: data.targetId ?? SYSTEM_TARGET_ID,
-        details: (data.details as Prisma.InputJsonValue) ?? undefined,
+        details: sanitizedDetails,
         ipAddress: data.ipAddress ?? null,
         userAgent: data.userAgent ?? null,
       },
@@ -465,10 +504,18 @@ export class AuditRepository {
       endDate,
     } = query;
 
-    if (status) {
+    const trimmedSearch = search?.trim();
+    const tsQuery = trimmedSearch ? buildTsQuery(trimmedSearch, "prefix") : "";
+
+    if (status || tsQuery) {
       const whereConditions = this.buildCommonSqlConditions(query, {
-        includeSearchSubstring: true,
+        includeSearchSubstring: !tsQuery,
       });
+      if (tsQuery) {
+        whereConditions.unshift(
+          Prisma.sql`to_tsvector('simple', coalesce(a.action, '') || ' ' || coalesce(a.target_type, '') || ' ' || coalesce(a.ip_address, '') || ' ' || coalesce(a.user_agent, '')) @@ to_tsquery('simple', ${tsQuery})`,
+        );
+      }
       const whereClause =
         whereConditions.length > 0
           ? Prisma.sql`WHERE ${Prisma.join(whereConditions, " AND ")}`
@@ -788,22 +835,7 @@ export class AuditRepository {
         take: limit,
       });
 
-      return logs.map((log) => {
-        const details = (log.details as Record<string, unknown>) ?? null;
-        return {
-          id: log.id,
-          actorId: log.actorId,
-          actor: null,
-          action: log.action,
-          status: deriveAuditLogStatus(log.action, details),
-          targetType: log.targetType,
-          targetId: log.targetId,
-          details,
-          ipAddress: log.ipAddress,
-          userAgent: log.userAgent,
-          createdAt: log.createdAt.toISOString(),
-        };
-      });
+      return this.enrichActors(logs);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       console.warn(`[AuditRepository] Lỗi tra cứu audit logs theo traceId ${traceId}:`, message);

@@ -25,6 +25,8 @@ import {
   WEBHOOK_TIMESTAMP_HEADER,
 } from "../constants/integration.constant";
 
+const MAX_WEBHOOK_RESPONSE_BYTES = 16 * 1024; // 16 KB hard cap preventing OOM from hostile targets
+
 export interface WebhookExecutionResult {
   success: boolean;
   statusCode?: number;
@@ -78,10 +80,41 @@ function createPinnedFetcher(
         },
         (res) => {
           const chunks: Buffer[] = [];
+          let totalBytes = 0;
+          let exceeded = false;
+
+          res.on("error", (err) => {
+            if (!exceeded) {
+              reject(err);
+            }
+          });
+
           res.on("data", (chunk) => {
-            chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+            if (exceeded) return;
+            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            totalBytes += buf.length;
+            if (totalBytes > MAX_WEBHOOK_RESPONSE_BYTES) {
+              exceeded = true;
+              const remaining = Math.max(
+                0,
+                MAX_WEBHOOK_RESPONSE_BYTES - (totalBytes - buf.length),
+              );
+              if (remaining > 0) {
+                chunks.push(buf.subarray(0, remaining));
+              }
+              res.destroy();
+              req.destroy();
+              reject(
+                new Error(
+                  `Webhook response body exceeded ${MAX_WEBHOOK_RESPONSE_BYTES} bytes limit`,
+                ),
+              );
+              return;
+            }
+            chunks.push(buf);
           });
           res.on("end", () => {
+            if (exceeded) return;
             const rawBody = Buffer.concat(chunks).toString("utf8");
             resolve({
               ok: (res.statusCode || 0) >= 200 && (res.statusCode || 0) < 300,
@@ -131,11 +164,10 @@ export class WebhookWorker {
         password: envConfig.redis.password,
         maxRetriesPerRequest: null,
         enableReadyCheck: false,
-        retryStrategy: (times) => {
-          if (times > 3) return null;
-          return Math.min(times * 200, 1000);
-        },
+        retryStrategy: (times) => Math.min(times * 500, 10_000),
       });
+
+      this.redisConnection.on("error", () => {});
 
       this.worker = new Worker<WebhookJobData>(
         WEBHOOK_QUEUE_NAME,

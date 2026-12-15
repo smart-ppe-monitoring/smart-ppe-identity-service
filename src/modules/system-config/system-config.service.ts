@@ -41,6 +41,9 @@ const isTestEnv =
   process.argv.some((arg) => arg.includes("test")) ||
   process.env.npm_lifecycle_event === "test";
 
+const SENSITIVE_CONFIG_KEY_REGEX =
+  /(secret|password|token|api_?key|private_?key|credential|smtp_?pass|passphrase)/i;
+
 export function isReservedCronConfig(config: {
   key?: string | null;
   category?: string | null;
@@ -52,19 +55,33 @@ export function isReservedCronConfig(config: {
 }
 
 export function isSensitiveSystemConfig(config: {
+  key?: string | null;
   isPublic?: boolean | null;
   category?: string | null;
 }): boolean {
   return (
     config.isPublic === false ||
-    config.category === SYSTEM_CONFIG_CATEGORY.SECURITY
+    config.category === SYSTEM_CONFIG_CATEGORY.SECURITY ||
+    (typeof config.key === "string" &&
+      SENSITIVE_CONFIG_KEY_REGEX.test(config.key))
   );
 }
 
+export function isMaskedPlaceholderValue(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  return trimmed === SYSTEM_CONFIG_REDACTED_VALUE || /^\*{3,}$/.test(trimmed);
+}
+
 export function maskSecurityConfigForViewer<
-  T extends { category?: string | null; value: unknown },
+  T extends {
+    key?: string | null;
+    isPublic?: boolean | null;
+    category?: string | null;
+    value: unknown;
+  },
 >(item: T, canViewSensitive = true): T {
-  if (!canViewSensitive && item.category === SYSTEM_CONFIG_CATEGORY.SECURITY) {
+  if (!canViewSensitive && isSensitiveSystemConfig(item)) {
     return {
       ...item,
       value: SYSTEM_CONFIG_REDACTED_VALUE,
@@ -115,19 +132,13 @@ export class SystemConfigService {
         maxRetriesPerRequest: null,
         enableReadyCheck: false,
         lazyConnect: true,
-        retryStrategy: (times: number) => {
-          if (times > 2) {
-            this.isRedisAvailable = false;
-            return null;
-          }
-          return Math.min(times * 200, 500);
-        },
+        retryStrategy: (times: number) => Math.min(times * 500, 10_000),
       };
 
       this.redisPublisher = new IORedis(redisOptions);
       this.redisSubscriber = new IORedis(redisOptions);
 
-      this.redisSubscriber.on("connect", () => {
+      const subscribeChannel = () => {
         this.isRedisAvailable = true;
         this.redisSubscriber?.subscribe(SYSTEM_CONFIG_PUBSUB_CHANNEL, (err) => {
           if (err) {
@@ -137,6 +148,18 @@ export class SystemConfigService {
             );
           }
         });
+      };
+
+      this.redisSubscriber.on("ready", subscribeChannel);
+      this.redisSubscriber.on("connect", subscribeChannel);
+      this.redisPublisher.on("ready", () => {
+        this.isRedisAvailable = true;
+      });
+      this.redisSubscriber.on("close", () => {
+        this.isRedisAvailable = false;
+      });
+      this.redisPublisher.on("close", () => {
+        this.isRedisAvailable = false;
       });
 
       this.redisSubscriber.on("message", (channel, message) => {
@@ -321,6 +344,26 @@ export class SystemConfigService {
       );
     }
 
+    if (
+      data.isPublic === true &&
+      (data.category === SYSTEM_CONFIG_CATEGORY.SECURITY ||
+        SENSITIVE_CONFIG_KEY_REGEX.test(data.key))
+    ) {
+      throw new AppError(
+        `Không được phép đặt công khai (isPublic=true) cho cấu hình bảo mật hoặc chứa bí mật '${data.key}'`,
+        400,
+        ERROR_CODE.VALIDATION_ERROR,
+      );
+    }
+
+    if (isMaskedPlaceholderValue(data.value)) {
+      throw new AppError(
+        "Giá trị cấu hình không được sử dụng chuỗi giữ chỗ đã che ([REDACTED] hoặc ***)",
+        400,
+        ERROR_CODE.VALIDATION_ERROR,
+      );
+    }
+
     const existing = await this.repository.findByKey(data.key);
     if (existing) {
       throw new AppError(
@@ -384,6 +427,28 @@ export class SystemConfigService {
       );
     }
 
+    const effectiveCategory = data.category ?? existing.category;
+    const effectiveIsPublic = data.isPublic ?? existing.isPublic;
+    if (
+      effectiveIsPublic === true &&
+      (effectiveCategory === SYSTEM_CONFIG_CATEGORY.SECURITY ||
+        SENSITIVE_CONFIG_KEY_REGEX.test(key))
+    ) {
+      throw new AppError(
+        `Không được phép đặt công khai (isPublic=true) cho cấu hình bảo mật hoặc chứa bí mật '${key}'`,
+        400,
+        ERROR_CODE.VALIDATION_ERROR,
+      );
+    }
+
+    if ("value" in data && isMaskedPlaceholderValue(data.value)) {
+      throw new AppError(
+        "Không chấp nhận ghi đè giá trị cấu hình bằng chuỗi giữ chỗ đã che ([REDACTED] hoặc ***)",
+        400,
+        ERROR_CODE.VALIDATION_ERROR,
+      );
+    }
+
     const updated = await this.repository.update(key, data);
     this.invalidateCache(key, updated.isPublic ? updated.value : undefined);
 
@@ -437,6 +502,16 @@ export class SystemConfigService {
     if (existing && isReservedCronConfig(existing)) {
       throw new AppError(
         `Configuration key '${key}' is reserved for scheduled cron jobs and must be managed via /cron/jobs`,
+        400,
+        ERROR_CODE.VALIDATION_ERROR,
+      );
+    }
+    if (
+      existing &&
+      existing.category !== SYSTEM_CONFIG_CATEGORY.FEATURE_FLAG
+    ) {
+      throw new AppError(
+        `Không thể chuyển đổi khóa cấu hình '${key}' (${existing.category}) thành Feature Flag`,
         400,
         ERROR_CODE.VALIDATION_ERROR,
       );

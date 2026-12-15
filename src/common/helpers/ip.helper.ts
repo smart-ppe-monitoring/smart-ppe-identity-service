@@ -61,7 +61,7 @@ export function isIpv4InCidr(ip: string, cidr: string): boolean {
 /**
  * Phân tích chuỗi IPv6 (bao gồm dạng nén :: hoặc IPv4-embedded) sang số nguyên BigInt 128-bit.
  */
-function ipv6ToBigInt(ip: string): bigint | null {
+export function ipv6ToBigInt(ip: string): bigint | null {
   if (!ip || isIP(ip) !== 6) return null;
 
   const parseSegmentList = (seg: string): number[] | null => {

@@ -45,7 +45,7 @@ export class SecurityTxtService {
       options?.baseUrl ||
       envConfig.renderExternalUrl ||
       envConfig.appUrl ||
-      "http://localhost:7777";
+      `http://localhost:${envConfig.port}`;
     const baseUrl = rawBaseUrl.replace(/\/+$/, "");
 
     const canonicalUri = `${baseUrl}${SECURITY_TXT_PATHS.WELL_KNOWN}`;
@@ -62,7 +62,7 @@ export class SecurityTxtService {
     const policyUrl = options?.policyUrl ?? envConfig.securityTxt.policyUrl;
     if (policyUrl && policyUrl.trim().length > 0) {
       lines.push(`Policy: ${policyUrl.trim()}`);
-    } else {
+    } else if (envConfig.nodeEnv !== "production") {
       lines.push(`Policy: ${baseUrl}/api/docs`);
     }
 
