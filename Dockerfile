@@ -27,6 +27,7 @@ USER node
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/prisma ./prisma
+COPY --from=builder /app/src/common/constants/system-config.constant.ts ./src/common/constants/system-config.constant.ts
 COPY package.json ./
 
 EXPOSE 9999
