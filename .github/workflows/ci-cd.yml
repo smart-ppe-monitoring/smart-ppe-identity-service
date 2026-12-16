@@ -19,12 +19,24 @@ jobs:
     name: Typecheck, Build & Test
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: smart-ppe-identity-service
     env:
       NODE_ENV: test
       REDIS_ENABLED: "false"
+      IDENTITY_DATABASE_URL: "postgresql://ppe_identity_user:ppe_identity_dev_pass@localhost:5433/ppe_identity_db?schema=public"
     steps:
       - uses: actions/checkout@v4
         with:
+          path: smart-ppe-identity-service
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: smart-ppe-monitoring/smart-ppe-shared-contracts
+          ref: develop
+          path: smart-ppe-shared-contracts
+          fetch-depth: 1
           persist-credentials: false
       - uses: pnpm/action-setup@v4
         with:
@@ -33,10 +45,16 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
+          cache-dependency-path: smart-ppe-identity-service/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - run: pnpm run prisma:generate
       - run: pnpm exec tsc --noEmit
       - run: pnpm run build
+      - name: Generate ephemeral test RSA keypair
+        run: |
+          mkdir -p keys
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out keys/private.key.pem 2>/dev/null
+          openssl rsa -in keys/private.key.pem -pubout -out keys/public.key.pem 2>/dev/null
       - run: pnpm test
 
   deploy:

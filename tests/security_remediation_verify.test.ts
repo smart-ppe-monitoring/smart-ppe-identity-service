@@ -6,9 +6,18 @@ import jwt from "jsonwebtoken";
 
 describe("Post-Audit Security Hardening Verification Suite", () => {
   const rootDir = path.resolve(__dirname, "../../");
+  const hasSiblingServices =
+    fs.existsSync(path.resolve(rootDir, "smart-ppe-site-service/src/middlewares/auth.middleware.ts")) &&
+    fs.existsSync(path.resolve(rootDir, "smart-ppe-reporting-service/src/modules/reporting/reporting.service.ts"));
+  const hasSiblingInfra = fs.existsSync(
+    path.resolve(rootDir, "smart-ppe-infra/docker-compose.yml"),
+  );
+  const siblingSkipOption = hasSiblingServices
+    ? {}
+    : { skip: "Sibling satellite repos not present in standalone CI" };
 
   // 1. Verify HS256 Rejection across all Satellite Services
-  it("VULN-CRIT-01: should have completely removed HS256 fallback across all satellite services", () => {
+  it("VULN-CRIT-01: should have completely removed HS256 fallback across all satellite services", siblingSkipOption, () => {
     const satelliteAuthPaths = [
       "smart-ppe-site-service/src/middlewares/auth.middleware.ts",
       "smart-ppe-camera-service/src/middlewares/auth.middleware.ts",
@@ -47,7 +56,7 @@ describe("Post-Audit Security Hardening Verification Suite", () => {
   });
 
   // 2. Verify BOLA / IDOR Protection in Reporting Service (Fail-Closed Site Tenancy)
-  it("VULN-HIGH-01: should enforce fail-closed site-tenancy BOLA on report download", () => {
+  it("VULN-HIGH-01: should enforce fail-closed site-tenancy BOLA on report download", siblingSkipOption, () => {
     const reportingServicePath = path.resolve(
       rootDir,
       "smart-ppe-reporting-service/src/modules/reporting/reporting.service.ts",
@@ -79,7 +88,7 @@ describe("Post-Audit Security Hardening Verification Suite", () => {
   });
 
   // 3. Verify Camera RTSP Stream Masking
-  it("VULN-HIGH-02: should mask plaintext credentials in RTSP camera stream URLs", () => {
+  it("VULN-HIGH-02: should mask plaintext credentials in RTSP camera stream URLs", siblingSkipOption, () => {
     const cameraServicePath = path.resolve(
       rootDir,
       "smart-ppe-camera-service/src/modules/camera/camera.service.ts",
@@ -133,7 +142,7 @@ describe("Post-Audit Security Hardening Verification Suite", () => {
   });
 
   // 5. Verify Fail-Close Incident Assignment
-  it("VULN-MED-01: should fail close with default 'USER' role when role is missing in incident controller", () => {
+  it("VULN-MED-01: should fail close with default 'USER' role when role is missing in incident controller", siblingSkipOption, () => {
     const incidentControllerPath = path.resolve(
       rootDir,
       "smart-ppe-incident-service/src/modules/incident/incident.controller.ts",
@@ -147,7 +156,7 @@ describe("Post-Audit Security Hardening Verification Suite", () => {
   });
 
   // 6. Verify Production OpenAPI Specification Guard
-  it("VULN-MED-03: should protect /openapi.json on production environment", () => {
+  it("VULN-MED-03: should protect /openapi.json on production environment", siblingSkipOption, () => {
     const appsToVerify = [
       "smart-ppe-site-service/src/site.app.ts",
       "smart-ppe-camera-service/src/camera.app.ts",
@@ -168,7 +177,7 @@ describe("Post-Audit Security Hardening Verification Suite", () => {
   });
 
   // 7. Verify Database Port Exposure Guard in Docker Compose
-  it("VULN-LOW-02: should bind database and cache ports to 127.0.0.1 in docker-compose.yml", () => {
+  it("VULN-LOW-02: should bind database and cache ports to 127.0.0.1 in docker-compose.yml", hasSiblingInfra ? {} : { skip: "Sibling smart-ppe-infra repo not present in standalone CI" }, () => {
     const dockerPath = path.resolve(rootDir, "smart-ppe-infra/docker-compose.yml");
     const dockerContent = fs.readFileSync(dockerPath, "utf-8");
 

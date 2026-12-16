@@ -29,6 +29,13 @@ async function runSecurityVerification() {
   }
 
   const workspaceRoot = path.resolve(__dirname, "../..");
+  if (
+    !fs.existsSync(path.resolve(workspaceRoot, "smart-ppe-incident-service/node_modules")) ||
+    !fs.existsSync(path.resolve(workspaceRoot, "smart-ppe-site-service/node_modules"))
+  ) {
+    console.log("  ⚠️  [SKIP] Multi-repo sibling services not installed in standalone CI environment");
+    return;
+  }
   const publicKeyPath = path.resolve(workspaceRoot, "smart-ppe-identity-service/keys/public.key.pem");
   const privateKeyPath = path.resolve(workspaceRoot, "smart-ppe-identity-service/keys/private.key.pem");
 
