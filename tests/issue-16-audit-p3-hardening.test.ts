@@ -243,6 +243,7 @@ describe("Issue #16: Audit P3 Hardening Regression Suite", () => {
         .findUserForRoleCheck;
       const originalAssign = (RbacService.prototype as any).assignRoleForUser;
       const originalCountAdmins = userRepository.countActiveAdmins;
+      const originalGetRolePermissions = permissionCacheService.getRolePermissions;
 
       (permissionCacheService as any).cache.set(userRoleId, {
         permissions: new Set([PERMISSIONS.NOTIFICATION_READ]),
@@ -300,6 +301,7 @@ describe("Issue #16: Audit P3 Hardening Regression Suite", () => {
         return users[id];
       };
       (userRepository as any).countActiveAdmins = async () => 2;
+      permissionCacheService.getRolePermissions = async () => new Set<string>();
 
       try {
         // Non-admin holding USER_ROLE_ASSIGN tries to demote ADMIN -> USER -> 403
@@ -351,6 +353,7 @@ describe("Issue #16: Audit P3 Hardening Regression Suite", () => {
         (RbacService.prototype as any).findUserForRoleCheck = originalFindUser;
         (RbacService.prototype as any).assignRoleForUser = originalAssign;
         (userRepository as any).countActiveAdmins = originalCountAdmins;
+        permissionCacheService.getRolePermissions = originalGetRolePermissions;
       }
     });
 

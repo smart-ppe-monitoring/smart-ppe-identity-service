@@ -182,6 +182,8 @@ export function isPrivateOrReservedIp(ip: string): boolean {
     if ((h[0] & 0xffc0) === 0xfec0) return true;
     // Multicast ff00::/8
     if ((h[0] & 0xff00) === 0xff00) return true;
+    // Teredo 2001::/32, Benchmarking 2001:2::/48 & IETF Protocol Assignments 2001:0000::/23
+    if (h[0] === 0x2001 && h[1] <= 0x01ff) return true;
     // Documentation 2001:db8::/32
     if (h[0] === 0x2001 && h[1] === 0x0db8) return true;
     // Discard-Only 100::/64
