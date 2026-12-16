@@ -19,6 +19,24 @@ export const FEATURE_FLAGS = {
 
 export type FeatureFlagKey = (typeof FEATURE_FLAGS)[keyof typeof FEATURE_FLAGS];
 
+export const DEFAULT_ALLOWED_MIME_TYPES = [
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "image/avif",
+  "image/gif",
+  "image/tiff",
+  "application/pdf",
+  "application/msword",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "application/vnd.ms-excel",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  "text/plain",
+  "text/csv",
+  "video/mp4",
+  "audio/mpeg",
+] as const;
+
 export const DEFAULT_SYSTEM_CONFIGS = [
   {
     key: "app.name",
@@ -96,19 +114,8 @@ export const DEFAULT_SYSTEM_CONFIGS = [
   },
   {
     key: "storage.allowed_mime_types",
-    value: [
-      "image/*",
-      "application/pdf",
-      "application/msword",
-      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-      "application/vnd.ms-excel",
-      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-      "text/plain",
-      "text/csv",
-      "video/mp4",
-      "audio/mpeg",
-    ],
-    description: "Danh sách MIME types hoặc mẫu wildcard cho phép tải lên",
+    value: [...DEFAULT_ALLOWED_MIME_TYPES],
+    description: "Danh sách MIME types an toàn cho phép tải lên (loại trừ SVG)",
     category: SYSTEM_CONFIG_CATEGORY.GENERAL,
     isPublic: true,
   },
@@ -150,18 +157,5 @@ export const STORAGE_CONFIG_KEYS = {
   UPLOAD_EXPIRES_SECONDS: "storage.upload_expires_seconds",
   DOWNLOAD_EXPIRES_SECONDS: "storage.download_expires_seconds",
 } as const;
-
-export const DEFAULT_ALLOWED_MIME_TYPES = [
-  "image/*",
-  "application/pdf",
-  "application/msword",
-  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  "application/vnd.ms-excel",
-  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-  "text/plain",
-  "text/csv",
-  "video/mp4",
-  "audio/mpeg",
-] as const;
 
 export const SYSTEM_CONFIG_PUBSUB_CHANNEL = "system_config:events";

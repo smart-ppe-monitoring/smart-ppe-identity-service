@@ -139,19 +139,34 @@ export class SseManagerService {
   private sendHeartbeat(): void {
     const heartbeatComment = `: keep-alive\n\n`;
 
-    // Send to all user streams
-    for (const streams of this.userStreams.values()) {
-      for (const res of streams) {
-        if (!res.writableEnded) {
-          res.write(heartbeatComment);
+    // Send to all user streams (wrap res.write in try/catch to prevent timer uncaughtException)
+    for (const [userId, streams] of this.userStreams.entries()) {
+      for (const res of Array.from(streams)) {
+        if (res.writableEnded) {
+          streams.delete(res);
+          continue;
         }
+        try {
+          res.write(heartbeatComment);
+        } catch {
+          streams.delete(res);
+        }
+      }
+      if (streams.size === 0) {
+        this.userStreams.delete(userId);
       }
     }
 
     // Send to global streams
-    for (const res of this.globalStreams) {
-      if (!res.writableEnded) {
+    for (const res of Array.from(this.globalStreams)) {
+      if (res.writableEnded) {
+        this.globalStreams.delete(res);
+        continue;
+      }
+      try {
         res.write(heartbeatComment);
+      } catch {
+        this.globalStreams.delete(res);
       }
     }
   }

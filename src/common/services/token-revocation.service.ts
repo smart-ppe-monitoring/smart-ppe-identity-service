@@ -1,7 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../../database/prisma.client";
 import { jwtConfig } from "../../config/jwt.config";
-import { AUTH_REVOCATION_REDIS_KEYS } from "../constants/auth.constant";
+import { AUTH_REVOCATION_REDIS_KEYS } from "../constants/jwt.constant";
 import { parseDurationToMs } from "../helpers/date.helper";
 import { getSharedRateLimitRedisClient } from "../../middlewares/rate-limit.middleware";
 

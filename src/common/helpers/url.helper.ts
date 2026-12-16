@@ -2,7 +2,8 @@ import dns from "node:dns";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
-import { ipv6ToBigInt } from "./ip.helper";
+import { AppError } from "../errors/app-error";
+import { ERROR_CODE } from "../errors/error-code";
 
 /**
  * URL & SSRF Helper
@@ -13,24 +14,117 @@ import { ipv6ToBigInt } from "./ip.helper";
  */
 
 /**
+ * Mở rộng địa chỉ IPv6 (đã bỏ dấu ngoặc vuông) thành mảng 8 hextet 16-bit (0..65535).
+ * Hỗ trợ dạng nén `::` lẫn IPv4-embedded cuối chuỗi (vd: `::ffff:127.0.0.1`).
+ */
+function parseIpv6Hextets(raw: string): number[] | null {
+  let addr = raw.split("%")[0].toLowerCase();
+  if (!addr.includes(":")) return null;
+
+  // Nếu phần cuối chứa IPv4 chấm (vd `64:ff9b::127.0.0.1`), chuyển 4 octet thành 2 hextet
+  const lastColon = addr.lastIndexOf(":");
+  const tail = addr.slice(lastColon + 1);
+  if (tail.includes(".")) {
+    const octets = tail.split(".");
+    if (octets.length !== 4 || !octets.every((o) => /^\d+$/.test(o))) {
+      return null;
+    }
+    const nums = octets.map(Number);
+    if (nums.some((n) => n < 0 || n > 255)) return null;
+    const h1 = ((nums[0] << 8) | nums[1]).toString(16);
+    const h2 = ((nums[2] << 8) | nums[3]).toString(16);
+    addr = `${addr.slice(0, lastColon + 1)}${h1}:${h2}`;
+  }
+
+  const halves = addr.split("::");
+  if (halves.length > 2) return null;
+
+  const left = halves[0] ? halves[0].split(":").filter(Boolean) : [];
+  const right =
+    halves.length === 2 && halves[1] ? halves[1].split(":").filter(Boolean) : [];
+  const totalProvided = left.length + right.length;
+
+  if (halves.length === 1 && totalProvided !== 8) return null;
+  if (halves.length === 2 && totalProvided >= 8) return null;
+
+  const missingZeros = halves.length === 2 ? 8 - totalProvided : 0;
+  const parts = [...left, ...Array(missingZeros).fill("0"), ...right];
+  if (parts.length !== 8 || !parts.every((p) => /^[0-9a-f]{1,4}$/.test(p))) {
+    return null;
+  }
+  return parts.map((p) => parseInt(p, 16));
+}
+
+function hextetsToIpv4(h1: number, h2: number): string {
+  return `${(h1 >> 8) & 0xff}.${h1 & 0xff}.${(h2 >> 8) & 0xff}.${h2 & 0xff}`;
+}
+
+/**
+ * Trích xuất địa chỉ IPv4 nhúng từ các tiền tố IPv6 transition:
+ * - IPv4-mapped `::ffff:0:0/96`
+ * - IPv4-translated / SIIT `::ffff:0:0:0/96`
+ * - IPv4-compatible `::/96` (trừ `::` và `::1`)
+ * - NAT64 `64:ff9b::/96` và `64:ff9b:1::/48`
+ * - 6to4 `2002::/16`
+ */
+function extractEmbeddedIpv4(ip: string): string | null {
+  const h = parseIpv6Hextets(ip);
+  if (!h) return null;
+
+  const isZeroFirst5 =
+    h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0;
+  const isZeroFirst4 = h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0;
+
+  // ::ffff:x.x.x.x
+  if (isZeroFirst5 && h[5] === 0xffff) {
+    return hextetsToIpv4(h[6], h[7]);
+  }
+  // ::ffff:0:x.x.x.x (SIIT / IPv4-translated)
+  if (isZeroFirst4 && h[4] === 0xffff && h[5] === 0) {
+    return hextetsToIpv4(h[6], h[7]);
+  }
+  // ::x.x.x.x (IPv4-compatible, excluding :: and ::1)
+  if (isZeroFirst5 && h[5] === 0 && (h[6] !== 0 || h[7] > 1)) {
+    return hextetsToIpv4(h[6], h[7]);
+  }
+  // NAT64 well-known prefix 64:ff9b::/96 or local-use 64:ff9b:1::/48
+  if (
+    h[0] === 0x0064 &&
+    h[1] === 0xff9b &&
+    ((h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) || h[2] === 1)
+  ) {
+    return hextetsToIpv4(h[6], h[7]);
+  }
+  // 6to4 2002::/16 -> embeds IPv4 in h[1], h[2]
+  if (h[0] === 0x2002) {
+    return hextetsToIpv4(h[1], h[2]);
+  }
+
+  return null;
+}
+
+/**
  * Kiểm tra xem một địa chỉ IP (IPv4 hoặc IPv6) có thuộc dải private, loopback,
  * link-local, multicast, cloud metadata hoặc reserved hay không.
  */
 export function isPrivateOrReservedIp(ip: string): boolean {
   if (!ip || typeof ip !== "string") return true;
 
-  const trimmed = ip.trim().toLowerCase();
-  const unbracketed =
-    trimmed.startsWith("[") && trimmed.endsWith("]")
-      ? trimmed.slice(1, -1).trim()
-      : trimmed;
+  let trimmed = ip.trim().toLowerCase();
 
-  if (!unbracketed || unbracketed.includes("%")) {
-    return true;
+  // Loại bỏ cặp ngoặc vuông bao quanh IPv6 nếu có: "[::1]" -> "::1"
+  if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+    trimmed = trimmed.slice(1, -1);
+  }
+
+  // ── Xử lý IPv4-mapped / SIIT / NAT64 / 6to4 / IPv4-compatible ──
+  const embeddedIpv4 = extractEmbeddedIpv4(trimmed);
+  if (embeddedIpv4) {
+    return isPrivateOrReservedIp(embeddedIpv4);
   }
 
   // ── IPv4 Check ──
-  const ipv4Parts = unbracketed.split(".");
+  const ipv4Parts = trimmed.split(".");
   if (ipv4Parts.length === 4 && ipv4Parts.every((p) => /^\d+$/.test(p))) {
     const [a, b, c, d] = ipv4Parts.map(Number);
     if (
@@ -71,60 +165,27 @@ export function isPrivateOrReservedIp(ip: string): boolean {
     return false;
   }
 
-  // ── IPv6 Check (RFC 6890 / IPv4-mapped / IPv4-compatible / Special-Use) ──
-  if (unbracketed.includes(":")) {
-    const v6 = ipv6ToBigInt(unbracketed);
-    if (v6 === null) {
-      return true;
-    }
+  // ── IPv6 Check (dựa trên hextets đã chuẩn hóa đầy đủ 8 nhóm) ──
+  if (trimmed.includes(":")) {
+    const h = parseIpv6Hextets(trimmed);
+    if (!h) return true; // IPv6 không hợp lệ -> fail-closed
 
-    // ::/128 (Unspecified) & ::1/128 (Loopback)
-    if (v6 === 0n || v6 === 1n) return true;
-
-    // ::/96 (IPv4-compatible IPv6) & ::ffff:0:0/96 (IPv4-mapped) & ::ffff:0:0:0/96 (IPv4-translated)
-    const upper96 = v6 >> 32n;
-    if (
-      upper96 === 0n ||
-      upper96 === 0xffffn ||
-      upper96 === 0xffff00000000n
-    ) {
-      const low32 = Number(v6 & 0xffffffffn);
-      const embeddedIpv4 = [
-        (low32 >>> 24) & 0xff,
-        (low32 >>> 16) & 0xff,
-        (low32 >>> 8) & 0xff,
-        low32 & 0xff,
-      ].join(".");
-      return isPrivateOrReservedIp(embeddedIpv4);
-    }
-
-    // 64:ff9b::/96 (NAT64 Well-Known) & 64:ff9b:1::/48 (NAT64 Local-Use)
-    if (upper96 === 0x0064ff9b0000000000000000n) return true;
-    if ((v6 >> 80n) === 0x0064ff9b0001n) return true;
-
-    // 100::/64 (Discard-Only)
-    if ((v6 >> 64n) === 0x0100000000000000n) return true;
-
-    // 2001::/23 (IETF Protocol Assignments incl. Teredo 2001::/32, Benchmarking 2001:2::/48)
-    if ((v6 >> 105n) === 0x100080n) return true;
-
-    // 2001:db8::/32 (Documentation)
-    if ((v6 >> 96n) === 0x20010db8n) return true;
-
-    // 2002::/16 (6to4 — can embed arbitrary private IPv4 targets)
-    if ((v6 >> 112n) === 0x2002n) return true;
-
-    // fc00::/7 (Unique Local Addresses)
-    if ((v6 >> 121n) === 0x7en) return true;
-
-    // fe80::/10 (Link-Local)
-    if ((v6 >> 118n) === 0x3fan) return true;
-
-    // fec0::/10 (Deprecated Site-Local)
-    if ((v6 >> 118n) === 0x3fbn) return true;
-
-    // ff00::/8 (Multicast)
-    if ((v6 >> 120n) === 0xffn) return true;
+    const allZeroExceptLast =
+      h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0 && h[6] === 0;
+    // Unspecified :: (0:0:0:0:0:0:0:0) or Loopback ::1 (0:0:0:0:0:0:0:1)
+    if (allZeroExceptLast && (h[7] === 0 || h[7] === 1)) return true;
+    // ULA fc00::/7
+    if ((h[0] & 0xfe00) === 0xfc00) return true;
+    // Link-local fe80::/10
+    if ((h[0] & 0xffc0) === 0xfe80) return true;
+    // Deprecated site-local fec0::/10
+    if ((h[0] & 0xffc0) === 0xfec0) return true;
+    // Multicast ff00::/8
+    if ((h[0] & 0xff00) === 0xff00) return true;
+    // Documentation 2001:db8::/32
+    if (h[0] === 0x2001 && h[1] === 0x0db8) return true;
+    // Discard-Only 100::/64
+    if (h[0] === 0x0100 && h[1] === 0 && h[2] === 0 && h[3] === 0) return true;
 
     return false;
   }
@@ -138,7 +199,9 @@ export function isPrivateOrReservedIp(ip: string): boolean {
 export function isPrivateOrReservedHost(hostname: string): boolean {
   if (!hostname) return true;
 
-  const host = hostname.toLowerCase().trim();
+  // Chuẩn hóa loại bỏ khoảng trắng, chữ hoa và dấu chấm gốc FQDN (chống bypass SEC-03)
+  const host = hostname.toLowerCase().trim().replace(/\.+$/, "");
+  if (!host) return true;
 
   // Loopback and well-known local names
   if (host === "localhost" || host === "0.0.0.0") return true;
@@ -163,11 +226,85 @@ export function isPrivateOrReservedHost(hostname: string): boolean {
 
 export interface IsPublicHttpUrlOptions {
   /**
-   * Nếu `true`, bỏ qua kiểm tra private IP / loopback.
-   * Mặc định: `process.env.NODE_ENV !== 'production'`
-   * (tức là tự động cho phép private URL trong môi trường dev/test).
+   * Nếu `true`, cho phép private IP / loopback (chủ động opt-in cho local dev/test).
+   * Mặc định: `false` (fail-closed ở mọi môi trường).
    */
   allowPrivate?: boolean;
+}
+
+export interface SafeEvidenceUrlOptions extends SafeRedirectOptions {
+  /** Endpoint MinIO nội bộ được cấu hình (vd: http://ppe-minio:9000 hoặc http://localhost:9000). */
+  minioEndpoint?: string;
+  /** Bucket chứa ảnh bằng chứng được phép truy cập (mặc định ppe-evidences). */
+  bucketName?: string;
+}
+
+const INTERNAL_EVIDENCE_DOWNLOAD_PATH_REGEX =
+  /^\/api\/v1\/(?:incidents\/evidences|evidences)\/([A-Za-z0-9_-]{8,128})\/download(?:-url)?$/;
+
+/**
+ * Kiểm tra đường dẫn tương đối tới API tải bằng chứng nội bộ của chính Gateway/Incident Service.
+ * Không chứa host, query string hay path traversal (`..`, `//`) nên hoàn toàn miễn nhiễm SSRF.
+ */
+export function isSafeInternalEvidencePath(urlString: string): boolean {
+  if (!urlString || typeof urlString !== "string") return false;
+  const trimmed = urlString.trim();
+  if (!trimmed.startsWith("/") || trimmed.startsWith("//")) return false;
+  if (trimmed.includes("..") || trimmed.includes("\\")) return false;
+  return INTERNAL_EVIDENCE_DOWNLOAD_PATH_REGEX.test(trimmed);
+}
+
+/**
+ * Trích xuất evidenceId từ đường dẫn tải bằng chứng nội bộ hợp lệ (`/api/v1/evidences/:id/download-url` hoặc `/download`).
+ */
+export function extractInternalEvidenceId(urlString: string): string | null {
+  if (!isSafeInternalEvidencePath(urlString)) return null;
+  const match = INTERNAL_EVIDENCE_DOWNLOAD_PATH_REGEX.exec(urlString.trim());
+  return match?.[1] || null;
+}
+
+/**
+ * Kiểm tra URL trỏ chính xác về MinIO endpoint & bucket chứa ảnh bằng chứng đã cấu hình.
+ */
+export function isTrustedMinioEvidenceUrl(
+  urlString: string,
+  minioEndpoint?: string,
+  bucketName?: string,
+): boolean {
+  if (!urlString || !minioEndpoint || !bucketName) return false;
+  try {
+    const target = new URL(urlString);
+    const trustedBase = new URL(minioEndpoint);
+    if (!["http:", "https:"].includes(target.protocol)) return false;
+    if (target.origin !== trustedBase.origin) return false;
+    const cleanBucket = bucketName.replace(/^\/+|\/+$/g, "");
+    if (!cleanBucket) return false;
+    if (target.pathname.includes("..")) return false;
+    return target.pathname.startsWith(`/${cleanBucket}/`);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Kiểm tra hợp lệ URL bằng chứng PPE (tương đối nội bộ, MinIO đã cấu hình hoặc Public HTTP/HTTPS URL).
+ */
+export function isSafeEvidenceUrl(
+  urlString: string,
+  options: SafeEvidenceUrlOptions = {},
+): boolean {
+  if (!urlString || typeof urlString !== "string") return false;
+  if (isSafeInternalEvidencePath(urlString)) return true;
+  if (
+    isTrustedMinioEvidenceUrl(
+      urlString,
+      options.minioEndpoint,
+      options.bucketName,
+    )
+  ) {
+    return true;
+  }
+  return isPublicHttpUrl(urlString, options);
 }
 
 /**
@@ -181,9 +318,9 @@ export function isPublicHttpUrl(
   try {
     const parsed = new URL(urlString);
     if (!["http:", "https:"].includes(parsed.protocol)) return false;
+    if (parsed.username || parsed.password) return false;
 
-    const allowPrivate =
-      options.allowPrivate ?? process.env.NODE_ENV !== "production";
+    const allowPrivate = options.allowPrivate ?? false;
     if (allowPrivate) return true;
 
     return !isPrivateOrReservedHost(parsed.hostname);
@@ -256,7 +393,6 @@ export async function resolveAndValidateDns(
         reason: `Hostname '${hostname}' is a private, loopback, or reserved address`,
       };
     }
-    // IP thô trả luôn; hostname chữ (localhost) vẫn phải phân giải sang IP số
     if (net.isIP(cleanHost) !== 0) {
       return { isValid: true, ips: [cleanHost] };
     }
@@ -336,74 +472,6 @@ export interface SafeRedirectResult {
   redirectChain: string[];
   ips: string[];
   reason?: string;
-}
-
-/**
- * HEAD request pin socket vào các IP đã validate (chống DNS Rebinding giữa bước check và bước connect).
- */
-async function sendPinnedHeadRequest(
-  targetUrl: URL,
-  pinnedIps: string[],
-  timeoutMs: number,
-): Promise<{ status: number; locationHeader?: string }> {
-  const isHttps = targetUrl.protocol === "https:";
-  const transport = isHttps ? https : http;
-  const pinnedAddresses = pinnedIps
-    .map((ip) => ip.trim().replace(/^\[|\]$/g, ""))
-    .map((ip) => ({ address: ip, family: net.isIP(ip) }))
-    .filter(
-      (entry): entry is { address: string; family: 4 | 6 } =>
-        entry.family === 4 || entry.family === 6,
-    );
-  if (pinnedAddresses.length === 0) {
-    throw new Error(`No valid numeric IP resolved for '${targetUrl.hostname}'`);
-  }
-  pinnedAddresses.sort((a, b) => a.family - b.family);
-
-  const pinnedLookup = (_hostname: string, opts: any, cb?: any) => {
-    const callback = typeof opts === "function" ? opts : cb;
-    if (!callback) return;
-    if (opts && typeof opts === "object" && opts.all) {
-      callback(null, pinnedAddresses);
-      return;
-    }
-    const reqFamily = opts && typeof opts === "object" ? opts.family : 0;
-    const chosen =
-      (reqFamily === 4 || reqFamily === 6
-        ? pinnedAddresses.find((entry) => entry.family === reqFamily)
-        : undefined) ?? pinnedAddresses[0];
-    callback(null, chosen.address, chosen.family);
-  };
-
-  return new Promise((resolve, reject) => {
-    const req = transport.request(
-      {
-        protocol: targetUrl.protocol,
-        hostname: targetUrl.hostname.replace(/^\[|\]$/g, ""),
-        port: targetUrl.port || (isHttps ? 443 : 80),
-        path: `${targetUrl.pathname}${targetUrl.search}`,
-        method: "HEAD",
-        ...(pinnedAddresses.length > 1
-          ? ({ autoSelectFamily: true } as Record<string, unknown>)
-          : {}),
-        lookup: pinnedLookup as any,
-        ...(isHttps ? { servername: targetUrl.hostname } : {}),
-      },
-      (res) => {
-        res.resume();
-        const loc = res.headers.location;
-        resolve({
-          status: res.statusCode ?? 0,
-          locationHeader: Array.isArray(loc) ? loc[0] : loc,
-        });
-      },
-    );
-    req.setTimeout(timeoutMs, () => {
-      req.destroy(new Error(`Request timed out after ${timeoutMs}ms`));
-    });
-    req.on("error", (err) => reject(err));
-    req.end();
-  });
 }
 
 /**
@@ -492,7 +560,7 @@ export async function resolveSafeRedirectChain(
       };
     }
 
-    // E. Thực hiện request HEAD / GET không follow redirect tự động
+    // E. Thực hiện request HEAD / GET không follow redirect tự động (Socket IP Pinning chống DNS Rebinding SEC-02)
     let status: number;
     let locationHeader: string | undefined;
 
@@ -503,9 +571,88 @@ export async function resolveSafeRedirectChain(
         const loc = res.headers["location"] || res.headers["Location"];
         locationHeader = Array.isArray(loc) ? loc[0] : loc;
       } else {
-        const res = await sendPinnedHeadRequest(parsed, dnsResult.ips, timeoutMs);
-        status = res.status;
-        locationHeader = res.locationHeader;
+        const pinnedAddresses = dnsResult.ips
+          .map((ip) => ip.trim().replace(/^\[|\]$/g, ""))
+          .map((ip) => ({ address: ip, family: net.isIP(ip) }))
+          .filter(
+            (entry): entry is { address: string; family: 4 | 6 } =>
+              entry.family === 4 || entry.family === 6,
+          );
+
+        if (pinnedAddresses.length === 0) {
+          throw new Error(
+            `No valid numeric IP resolved for '${parsed.hostname}'`,
+          );
+        }
+        // Prefer IPv4 first on dual-stack localhost while retaining IPv6 for autoSelectFamily fallback
+        pinnedAddresses.sort((a, b) => a.family - b.family);
+
+        const client = parsed.protocol === "https:" ? https : http;
+        const cleanHostname = parsed.hostname.replace(/^\[|\]$/g, "");
+        const isHttps = parsed.protocol === "https:";
+
+        const { status: fetchedStatus, location: fetchedLocation } =
+          await new Promise<{ status: number; location?: string }>(
+            (resolve, reject) => {
+              const req = client.request(
+                {
+                  protocol: parsed.protocol,
+                  hostname: cleanHostname,
+                  port: parsed.port || (isHttps ? 443 : 80),
+                  path: `${parsed.pathname}${parsed.search}`,
+                  method: "HEAD",
+                  headers: {
+                    Host: parsed.host,
+                  },
+                  ...(pinnedAddresses.length > 1
+                    ? ({ autoSelectFamily: true } as Record<string, unknown>)
+                    : {}),
+                  ...(isHttps ? { servername: cleanHostname } : {}),
+                  lookup: (_hostname, lookupOpts: any, cb?: any) => {
+                    const callback =
+                      typeof lookupOpts === "function" ? lookupOpts : cb;
+                    if (!callback) return;
+                    if (lookupOpts && typeof lookupOpts === "object" && lookupOpts.all) {
+                      callback(null, pinnedAddresses);
+                      return;
+                    }
+                    const reqFamily =
+                      lookupOpts && typeof lookupOpts === "object"
+                        ? lookupOpts.family
+                        : 0;
+                    const chosen =
+                      (reqFamily === 4 || reqFamily === 6
+                        ? pinnedAddresses.find((entry) => entry.family === reqFamily)
+                        : undefined) ?? pinnedAddresses[0];
+                    callback(null, chosen.address, chosen.family);
+                  },
+                },
+                (res) => {
+                  const loc =
+                    res.headers["location"] || res.headers["Location"];
+                  const location = Array.isArray(loc) ? loc[0] : loc;
+                  res.resume();
+                  resolve({
+                    status: res.statusCode || 0,
+                    location,
+                  });
+                },
+              );
+
+              req.setTimeout(timeoutMs, () => {
+                req.destroy(new Error(`Request timeout after ${timeoutMs}ms`));
+              });
+
+              req.on("error", (err) => {
+                reject(err);
+              });
+
+              req.end();
+            },
+          );
+
+        status = fetchedStatus;
+        locationHeader = fetchedLocation;
       }
     } catch (err: any) {
       return {
@@ -575,4 +722,75 @@ export async function resolveSafeRedirectChain(
     ips: allIps,
     reason: `Maximum redirect limit (${maxRedirects}) exceeded`,
   };
+}
+
+/**
+ * SEC-31: Xác thực URL an toàn chống tấn công SSRF:
+ * 1. Kiểm tra cú pháp tĩnh (isPublicHttpUrl)
+ * 2. Phân giải DNS tại runtime (resolveAndValidateDns) chống DNS Rebinding
+ * 3. Kiểm tra chuỗi redirect HTTP 30x (resolveSafeRedirectChain) chống redirect về IP nội bộ / Cloud Metadata
+ */
+export async function assertSafePublicUrl(
+  urlStr: string,
+  options: SafeRedirectOptions = {},
+): Promise<void> {
+  if (!urlStr || typeof urlStr !== "string") {
+    throw new AppError(
+      "URL không hợp lệ hoặc bị trống",
+      400,
+      ERROR_CODE.VALIDATION_ERROR,
+    );
+  }
+
+  const allowPrivate = options.allowPrivate ?? false;
+
+  if (!isPublicHttpUrl(urlStr, { allowPrivate })) {
+    throw new AppError(
+      "URL không hợp lệ hoặc trỏ về địa chỉ IP nội bộ bị chặn (SSRF)",
+      400,
+      ERROR_CODE.VALIDATION_ERROR,
+    );
+  }
+
+  if (!allowPrivate) {
+    const result = await resolveSafeRedirectChain(urlStr, options);
+    if (!result.isValid) {
+      throw new AppError(
+        `Phát hiện rủi ro SSRF: ${result.reason || "Địa chỉ đích không phải IP công khai an toàn"}`,
+        400,
+        ERROR_CODE.VALIDATION_ERROR,
+      );
+    }
+  }
+}
+
+/**
+ * SEC-31 (PPE Evidence Extension):
+ * Cho phép đường dẫn tải ảnh nội bộ (`/api/v1/incidents/evidences/:id/download`) và URL MinIO đã whitelist,
+ * đồng thời giữ nguyên toàn bộ hàng rào SSRF & DNS Rebinding với mọi URL ngoài phạm vi tin cậy.
+ */
+export async function assertSafeEvidenceUrl(
+  urlStr: string,
+  options: SafeEvidenceUrlOptions = {},
+): Promise<void> {
+  if (!urlStr || typeof urlStr !== "string") {
+    throw new AppError(
+      "URL không hợp lệ hoặc bị trống",
+      400,
+      ERROR_CODE.VALIDATION_ERROR,
+    );
+  }
+  if (isSafeInternalEvidencePath(urlStr)) {
+    return;
+  }
+  if (
+    isTrustedMinioEvidenceUrl(
+      urlStr,
+      options.minioEndpoint,
+      options.bucketName,
+    )
+  ) {
+    return;
+  }
+  await assertSafePublicUrl(urlStr, options);
 }

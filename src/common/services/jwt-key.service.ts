@@ -6,6 +6,7 @@ import { jwtConfig } from "../../config/jwt.config";
 import { envConfig } from "../../config/env.config";
 import {
   JWT_ALGORITHM,
+  JWT_PURPOSE,
   JWKS_CONSTANTS,
   JwtAlgorithm,
 } from "../constants/jwt.constant";
@@ -239,7 +240,15 @@ export class JwtKeyService {
     payload: string | Buffer | object,
     options?: jwt.SignOptions,
   ): string {
-    return jwt.sign(payload, this.privateKeyPem, {
+    const normalizedPayload =
+      typeof payload === "object" &&
+      payload !== null &&
+      !Buffer.isBuffer(payload) &&
+      !("purpose" in payload)
+        ? { purpose: JWT_PURPOSE.ACCESS, ...payload }
+        : payload;
+
+    return jwt.sign(normalizedPayload, this.privateKeyPem, {
       algorithm: JWT_ALGORITHM.RS256,
       keyid: this.keyId,
       expiresIn: (options?.expiresIn ||

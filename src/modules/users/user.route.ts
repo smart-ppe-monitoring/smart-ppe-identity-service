@@ -24,7 +24,27 @@ import {
 import { PERMISSIONS } from "../../common/constants/permission.constant";
 
 const router = Router();
+export const userInternalRouter = Router();
 const controller = new UserController();
+
+userInternalRouter.get(
+  "/incident-recipients",
+  requireInternalServiceToken,
+  validate(internalIncidentRecipientsQuerySchema, "query"),
+  controller.findIncidentNotificationRecipients,
+);
+userInternalRouter.get(
+  "/active-recipient-ids",
+  requireInternalServiceToken,
+  validate(internalActiveRecipientIdsQuerySchema, "query"),
+  controller.findActiveRecipientIds,
+);
+userInternalRouter.post(
+  "/sites/:siteId/unassign",
+  requireInternalServiceToken,
+  validate(internalUnassignSiteParamSchema, "params"),
+  controller.unassignSiteFromAllUsers,
+);
 
 router.get(
   "/",

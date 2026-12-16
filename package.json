@@ -19,6 +19,7 @@
     "db:migrate": "prisma migrate dev",
     "db:migrate:deploy": "prisma migrate deploy",
     "db:seed": "tsx prisma/seed.ts",
+    "sync:check": "node ../smart-ppe-shared-contracts/scripts/sync-common.mjs --check --service smart-ppe-identity-service",
     "test": "node --test --test-concurrency=1 --import tsx tests/*.test.ts"
   },
   "dependencies": {

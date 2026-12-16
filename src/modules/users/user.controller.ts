@@ -113,7 +113,7 @@ export class UserController {
   softDelete = async (req: Request, res: Response, next: NextFunction) => {
     try {
       const { id } = req.params;
-      const adminId = req.user.id;
+      const adminId = req.user?.id || "";
       await this.service.softDelete(
         id,
         adminId,
@@ -136,7 +136,7 @@ export class UserController {
   restore = async (req: Request, res: Response, next: NextFunction) => {
     try {
       const { id } = req.params;
-      const adminId = req.user.id;
+      const adminId = req.user?.id || "";
       const result = await this.service.restore(
         id,
         adminId,
@@ -165,7 +165,7 @@ export class UserController {
     try {
       const { id } = req.params;
       const body = req.body as AdminResetPasswordDto;
-      const adminId = req.user.id;
+      const adminId = req.user?.id || "";
       const result = await this.service.adminResetPassword(
         id,
         body,

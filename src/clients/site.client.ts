@@ -51,6 +51,11 @@ export class SiteServiceClient {
     }
 
     let response: Response;
+    let body: {
+      data?: { exists?: boolean; missingIds?: string[] };
+      exists?: boolean;
+      missingIds?: string[];
+    };
     try {
       response = await fetch(url, {
         method: "POST",
@@ -58,7 +63,24 @@ export class SiteServiceClient {
         headers,
         body: JSON.stringify({ siteIds: uniqueIds }),
       });
+
+      if (!response.ok) {
+        throw new AppError(
+          `Site Service trả về lỗi (${response.status}) khi xác thực công trường`,
+          503,
+          ERROR_CODE.SERVICE_UNAVAILABLE,
+        );
+      }
+
+      body = (await response.json()) as {
+        data?: { exists?: boolean; missingIds?: string[] };
+        exists?: boolean;
+        missingIds?: string[];
+      };
     } catch (err: unknown) {
+      if (err instanceof AppError) {
+        throw err;
+      }
       throw new AppError(
         `Không thể xác thực danh sách công trường với Site Service: ${(err as Error)?.message || "Connection failed"}`,
         503,
@@ -67,20 +89,6 @@ export class SiteServiceClient {
     } finally {
       clearTimeout(timeout);
     }
-
-    if (!response.ok) {
-      throw new AppError(
-        `Site Service trả về lỗi (${response.status}) khi xác thực công trường`,
-        503,
-        ERROR_CODE.SERVICE_UNAVAILABLE,
-      );
-    }
-
-    const body = (await response.json()) as {
-      data?: { exists?: boolean; missingIds?: string[] };
-      exists?: boolean;
-      missingIds?: string[];
-    };
     const payload = body?.data ?? body;
     const missingIds = Array.isArray(payload?.missingIds)
       ? payload.missingIds

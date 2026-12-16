@@ -33,6 +33,7 @@ const isTestEnv =
   process.env.npm_lifecycle_event === "test";
 
 export class PermissionCacheService {
+  private static readonly MAX_CACHE_ENTRIES = 10_000;
   private cache = new Map<string, CacheEntry>();
   private inflight = new Map<string, Promise<Set<string>>>();
   private readonly TTL_MS = 10 * 60 * 1000; // 10 minutes
@@ -179,6 +180,15 @@ export class PermissionCacheService {
           }
         }
 
+        if (
+          !this.cache.has(roleId) &&
+          this.cache.size >= PermissionCacheService.MAX_CACHE_ENTRIES
+        ) {
+          const oldestKey = this.cache.keys().next().value;
+          if (oldestKey !== undefined) {
+            this.cache.delete(oldestKey);
+          }
+        }
         this.cache.set(roleId, {
           permissions: permissionSet,
           expiresAt: Date.now() + this.TTL_MS,
@@ -221,14 +231,21 @@ export class PermissionCacheService {
             }
           : null;
 
+        if (
+          !this.userCache.has(userId) &&
+          this.userCache.size >= PermissionCacheService.MAX_CACHE_ENTRIES
+        ) {
+          const oldestKey = this.userCache.keys().next().value;
+          if (oldestKey !== undefined) {
+            this.userCache.delete(oldestKey);
+          }
+        }
         this.userCache.set(userId, {
           user: userState,
           expiresAt: Date.now() + this.USER_TTL_MS,
         });
 
         return userState;
-      } catch {
-        return null;
       } finally {
         this.userInflight.delete(userId);
       }

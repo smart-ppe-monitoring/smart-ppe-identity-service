@@ -64,11 +64,15 @@ export function getVietnamDayRange(dateString: string): {
 
 /**
  * Formats a Date to DD/MM/YYYY (default, Vietnamese standard) or YYYY-MM-DD in Vietnam timezone (UTC+7).
+ * Trả về chuỗi rỗng nếu date không hợp lệ thay vì 'NaN/NaN/NaN' gây lỗi PostgreSQL 22007 (SEC-16).
  */
 export function formatVietnamDate(
   date: Date,
   format: "DD/MM/YYYY" | "YYYY-MM-DD" = "DD/MM/YYYY",
 ): string {
+  if (!date || !(date instanceof Date) || isNaN(date.getTime())) {
+    return "";
+  }
   const localDate = new Date(date.getTime() + VIETNAM_OFFSET_MS);
   const year = localDate.getUTCFullYear();
   const month = String(localDate.getUTCMonth() + 1).padStart(2, "0");
@@ -95,32 +99,81 @@ export function parseVietnamDate(dateString: string): Date | null {
  * Formats a Date to readable Vietnamese datetime string (Asia/Ho_Chi_Minh).
  */
 export function formatVietnamDateTime(date: Date): string {
+  if (!date || !(date instanceof Date) || isNaN(date.getTime())) {
+    return "";
+  }
   return date.toLocaleString("vi-VN", { timeZone: VIETNAM_TIMEZONE });
 }
 
 /**
+ * Lấy giờ (0-23) theo múi giờ Việt Nam (UTC+7).
+ */
+export function getVietnamHour(date: Date): number {
+  const d = date instanceof Date ? date : new Date(date);
+  if (isNaN(d.getTime())) return 0;
+  const localDate = new Date(d.getTime() + VIETNAM_OFFSET_MS);
+  return localDate.getUTCHours();
+}
+
+/**
+ * SEC-37: Trả về chuỗi năm và số tuần chuẩn ISO 8601 (ví dụ: '2026-W44', '2022-W52').
+ */
+export function getIsoWeekString(date: Date): string {
+  const d = date instanceof Date ? date : new Date(date);
+  if (isNaN(d.getTime())) return "";
+  const target = new Date(
+    Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()),
+  );
+  const dayNr = (target.getUTCDay() + 6) % 7;
+  target.setUTCDate(target.getUTCDate() - dayNr + 3);
+  const firstThursday = target.valueOf();
+  target.setUTCMonth(0, 1);
+  if (target.getUTCDay() !== 4) {
+    target.setUTCMonth(0, 1 + ((4 - target.getUTCDay() + 7) % 7));
+  }
+  const weekNum =
+    1 + Math.ceil((firstThursday - target.valueOf()) / 604800000);
+  const weekYear = new Date(firstThursday).getUTCFullYear();
+  return `${weekYear}-W${String(weekNum).padStart(2, "0")}`;
+}
+
+/**
+ * Maximum 32-bit signed integer delay for Node.js timers (setTimeout/setInterval).
+ * Equivalent to ~24.8 days (2,147,483,647 ms).
+ */
+export const MAX_TIMEOUT_MS = 2147483647;
+
+/**
  * Chuyển đổi chuỗi thời lượng (ví dụ: "15m", "1h", "7d", "30s") thành số milliseconds.
  * Nếu không khớp định dạng, trả về fallbackMs.
+ * Đảm bảo giá trị trả về không vượt quá MAX_TIMEOUT_MS (2^31 - 1) để tránh tràn 32-bit timer trong Node.js (SEC-08).
  */
 export function parseDurationToMs(
   duration: string | undefined | null,
   fallbackMs: number,
 ): number {
-  if (!duration || typeof duration !== "string") return fallbackMs;
+  const safeFallback = Math.min(fallbackMs, MAX_TIMEOUT_MS);
+  if (!duration || typeof duration !== "string") return safeFallback;
   const match = duration.match(/^(\d+)([smhd])$/);
-  if (!match) return fallbackMs;
+  if (!match) return safeFallback;
   const val = parseInt(match[1], 10);
   const unit = match[2];
+  let ms: number;
   switch (unit) {
     case "s":
-      return val * 1000;
+      ms = val * 1000;
+      break;
     case "m":
-      return val * 60 * 1000;
+      ms = val * 60 * 1000;
+      break;
     case "h":
-      return val * 60 * 60 * 1000;
+      ms = val * 60 * 60 * 1000;
+      break;
     case "d":
-      return val * 24 * 60 * 60 * 1000;
+      ms = val * 24 * 60 * 60 * 1000;
+      break;
     default:
-      return fallbackMs;
+      return safeFallback;
   }
+  return Math.min(ms, MAX_TIMEOUT_MS);
 }

@@ -52,6 +52,7 @@ export class WebhookSubscriber {
             "[WebhookSubscriber] Failed to dispatch ppe.incident.created webhook:",
             err?.message || err,
           );
+          throw err;
         }
       },
     );
@@ -77,6 +78,7 @@ export class WebhookSubscriber {
             "[WebhookSubscriber] Failed to dispatch ppe.incident.assigned webhook:",
             err?.message || err,
           );
+          throw err;
         }
       },
     );
@@ -102,6 +104,7 @@ export class WebhookSubscriber {
             "[WebhookSubscriber] Failed to dispatch ppe.incident.resolved webhook:",
             err?.message || err,
           );
+          throw err;
         }
       },
     );

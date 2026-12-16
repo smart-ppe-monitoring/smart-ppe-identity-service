@@ -19,7 +19,6 @@ export function getSharedRateLimitRedisClient(): IORedis | null {
   if (
     process.env.NODE_ENV === "test" ||
     Boolean(process.env.NODE_TEST_CONTEXT) ||
-    process.argv.some((arg) => arg.includes("test")) ||
     !envConfig.redis.enabled
   ) {
     return null;
@@ -76,7 +75,21 @@ export function createRateLimiter(options: RateLimitOptions = {}) {
   const maxRequests = options.maxRequests ?? envConfig.rateLimit.maxRequests;
   const message =
     options.message ?? "Too many requests, please try again later";
+  const MAX_MEMORY_ENTRIES = 50_000;
   const requestCounts = new Map<string, { count: number; resetAt: number }>();
+
+  const setMemoryRecord = (
+    k: string,
+    record: { count: number; resetAt: number },
+  ) => {
+    if (!requestCounts.has(k) && requestCounts.size >= MAX_MEMORY_ENTRIES) {
+      const oldestKey = requestCounts.keys().next().value;
+      if (oldestKey !== undefined) {
+        requestCounts.delete(oldestKey);
+      }
+    }
+    requestCounts.set(k, record);
+  };
 
   // Dọn dẹp định kỳ các record in-memory đã hết hạn để ngăn ngừa rò rỉ bộ nhớ
   const cleanupTimer = setInterval(
@@ -98,7 +111,9 @@ export function createRateLimiter(options: RateLimitOptions = {}) {
     next: NextFunction,
   ): void | Promise<void> => {
     const clientIp = req.ip || req.socket.remoteAddress || "unknown";
-    const routePrefix = `${req.baseUrl || ""}${req.route?.path || req.path || ""}`;
+    const routePrefix = req.route?.path
+      ? `${req.baseUrl || ""}${req.route.path}`
+      : req.baseUrl || "/";
     const key = options.keyGenerator
       ? options.keyGenerator(req)
       : `${clientIp}:${routePrefix}`;
@@ -111,7 +126,7 @@ export function createRateLimiter(options: RateLimitOptions = {}) {
 
       if (!record || now > record.resetAt) {
         const resetAt = now + windowMs;
-        requestCounts.set(key, { count: 1, resetAt });
+        setMemoryRecord(key, { count: 1, resetAt });
 
         res.setHeader("X-RateLimit-Limit", maxRequests);
         res.setHeader("X-RateLimit-Remaining", Math.max(0, maxRequests - 1));
@@ -206,7 +221,7 @@ export function createRateLimiter(options: RateLimitOptions = {}) {
       const record = requestCounts.get(key);
       if (!record || now > record.resetAt) {
         const resetAt = now + windowMs;
-        requestCounts.set(key, { count: 1, resetAt });
+        setMemoryRecord(key, { count: 1, resetAt });
         res.setHeader("X-RateLimit-Limit", maxRequests);
         res.setHeader("X-RateLimit-Remaining", Math.max(0, maxRequests - 1));
         res.setHeader("X-RateLimit-Reset", Math.ceil(resetAt / 1000));
@@ -254,4 +269,10 @@ export const authRateLimitMiddleware = createRateLimiter({
   windowMs: envConfig.rateLimit.authWindowMs,
   maxRequests: envConfig.rateLimit.authMaxRequests,
   message: "Too many authentication attempts, please try again later",
+});
+
+export const internalRateLimitMiddleware = createRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 6000,
+  message: "Too many internal M2M requests, please try again later",
 });

@@ -86,26 +86,30 @@ export async function handleApiShutdown(signal: string): Promise<void> {
     });
 
     // 3. Close SSE streams, producer queues & Redis connections
-    await sseManagerService.close();
-    await webhookQueue.close();
-    await cronQueue.close();
-    await cronService.close();
-    await maintenanceCacheService.close();
-    await systemConfigService.close();
-    await permissionCacheService.close();
-    await eventBus.close();
-    await healthService.close();
-    await closeSharedRateLimitRedisClient();
+    await Promise.allSettled([
+      sseManagerService.close(),
+      webhookQueue.close(),
+      cronQueue.close(),
+      cronService.close(),
+      maintenanceCacheService.close(),
+      systemConfigService.close(),
+      permissionCacheService.close(),
+      eventBus.close(),
+      healthService.close(),
+      closeSharedRateLimitRedisClient(),
+    ]);
     console.log("[API Server] SSE, Redis & Queue connections closed.");
 
     // 4. Disconnect Prisma DB client
     await prisma.$disconnect();
     console.log("[API Server] Database client disconnected.");
 
+    const isFatalSignal =
+      signal === "UNHANDLED_REJECTION" || signal === "UNCAUGHT_EXCEPTION";
     console.log("[API Server] Graceful shutdown completed cleanly.");
     clearTimeout(forceExitTimer);
     if (process.env.NODE_ENV !== "test") {
-      process.exit(0);
+      process.exit(isFatalSignal ? 1 : 0);
     }
   } catch (err: any) {
     console.error("[API Server] Error during graceful shutdown:", err.message);

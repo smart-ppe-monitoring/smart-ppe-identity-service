@@ -42,6 +42,7 @@ export const EVENT_BUS_CONSTANTS = {
   DEFAULT_QUEUE_NAME: "events-backbone-queue",
   IDENTITY_QUEUE_NAME: "events-identity-queue",
   NOTIFICATION_QUEUE_NAME: "events-notification-queue",
+  MEDIA_QUEUE_NAME: "events-media-queue",
   DLQ_QUEUE_NAME: "events-dead-letter-queue",
   DEFAULT_MAX_ATTEMPTS: 5,
   DEFAULT_BACKOFF_DELAY_MS: 1000,

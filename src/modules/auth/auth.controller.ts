@@ -43,6 +43,13 @@ export class AuthController {
     this.service = service || new AuthService();
   }
 
+  private requireUserId(req: Request): string {
+    if (!req.user?.id) {
+      throw new AppError("Unauthorized", 401, ERROR_CODE.UNAUTHORIZED);
+    }
+    return req.user.id;
+  }
+
   private clearAuthCookies(res: Response): void {
     const cookieOptions = {
       httpOnly: true,
@@ -103,7 +110,7 @@ export class AuthController {
 
   me = async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const result = await this.service.getMe(req.user.id);
+      const result = await this.service.getMe(this.requireUserId(req));
 
       res.json({
         success: true,
@@ -206,7 +213,7 @@ export class AuthController {
   updateProfile = async (req: Request, res: Response, next: NextFunction) => {
     try {
       const body = req.body as UpdateProfileDto;
-      await this.service.updateProfile(req.user.id, body);
+      await this.service.updateProfile(this.requireUserId(req), body);
 
       res.json({
         success: true,
@@ -220,7 +227,7 @@ export class AuthController {
   updatePassword = async (req: Request, res: Response, next: NextFunction) => {
     try {
       const body = req.body as UpdatePasswordDto;
-      await this.service.updatePassword(req.user.id, body, {
+      await this.service.updatePassword(this.requireUserId(req), body, {
         ipAddress: req.ip,
         userAgent: req.headers?.["user-agent"],
       });
@@ -297,7 +304,7 @@ export class AuthController {
         (req.headers["x-refresh-token"] as string | undefined) ||
         req.body?.refreshToken;
       const result = await this.service.getActiveSessions(
-        req.user.id,
+        this.requireUserId(req),
         currentToken,
       );
       res.json({
@@ -312,7 +319,7 @@ export class AuthController {
   revokeSession = async (req: Request, res: Response, next: NextFunction) => {
     try {
       const { id } = req.params;
-      await this.service.revokeSession(req.user.id, id);
+      await this.service.revokeSession(this.requireUserId(req), id);
       res.json({
         success: true,
         message: "Session revoked successfully",
@@ -332,7 +339,7 @@ export class AuthController {
         req.body?.refreshToken ||
         req.cookies?.refreshToken ||
         (req.headers["x-refresh-token"] as string | undefined);
-      await this.service.revokeAllOtherSessions(req.user.id, currentToken);
+      await this.service.revokeAllOtherSessions(this.requireUserId(req), currentToken);
       res.json({
         success: true,
         message: "All other sessions revoked successfully",
@@ -353,7 +360,7 @@ export class AuthController {
   ) => {
     try {
       const body = req.body as GetAvatarUploadUrlDto;
-      const result = await this.service.getAvatarUploadUrl(req.user.id, body);
+      const result = await this.service.getAvatarUploadUrl(this.requireUserId(req), body);
 
       res.json({
         success: true,
@@ -375,7 +382,7 @@ export class AuthController {
     try {
       const body = req.body as ConfirmAvatarUploadDto;
       const avatarUrl = await this.service.confirmAvatarUpload(
-        req.user.id,
+        this.requireUserId(req),
         body,
       );
 
@@ -397,7 +404,7 @@ export class AuthController {
       const body = req.body as RequestDeactivateDto;
       const ipAddress = req.ip;
       const userAgent = req.headers["user-agent"];
-      await this.service.requestDeactivate(req.user.id, body, {
+      await this.service.requestDeactivate(this.requireUserId(req), body, {
         ipAddress,
         userAgent,
       });
@@ -438,7 +445,7 @@ export class AuthController {
 
   setup2FA = async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const result = await this.service.setup2FA(req.user.id);
+      const result = await this.service.setup2FA(this.requireUserId(req));
       res.json({
         success: true,
         data: result,
@@ -457,7 +464,7 @@ export class AuthController {
         req.cookies?.refreshToken ||
         (req.headers["x-refresh-token"] as string) ||
         (req.body as any)?.refreshToken;
-      const result = await this.service.enable2FA(req.user.id, body, {
+      const result = await this.service.enable2FA(this.requireUserId(req), body, {
         ipAddress,
         userAgent,
         currentRefreshToken,
@@ -522,7 +529,7 @@ export class AuthController {
         req.cookies?.refreshToken ||
         (req.headers["x-refresh-token"] as string) ||
         (req.body as any)?.refreshToken;
-      await this.service.disable2FA(req.user.id, body, {
+      await this.service.disable2FA(this.requireUserId(req), body, {
         ipAddress,
         userAgent,
         currentRefreshToken,
@@ -548,7 +555,7 @@ export class AuthController {
       const ipAddress = req.ip;
       const userAgent = req.headers["user-agent"];
       const result = await this.service.regenerateBackupCodes(
-        req.user.id,
+        this.requireUserId(req),
         body,
         { ipAddress, userAgent },
       );
@@ -637,7 +644,7 @@ export class AuthController {
     next: NextFunction,
   ) => {
     try {
-      const result = await this.service.getSocialAccounts(req.user.id);
+      const result = await this.service.getSocialAccounts(this.requireUserId(req));
       res.json({
         success: true,
         data: result,
@@ -656,7 +663,7 @@ export class AuthController {
       const body = req.body as LinkSocialAccountDto;
       const userAgent = req.headers["user-agent"];
       const ipAddress = req.ip;
-      const result = await this.service.linkSocialAccount(req.user.id, body, {
+      const result = await this.service.linkSocialAccount(this.requireUserId(req), body, {
         userAgent,
         ipAddress,
       });
@@ -680,7 +687,7 @@ export class AuthController {
       const { provider } = req.params as unknown as UnlinkSocialAccountParamDto;
       const userAgent = req.headers["user-agent"];
       const ipAddress = req.ip;
-      await this.service.unlinkSocialAccount(req.user.id, provider, {
+      await this.service.unlinkSocialAccount(this.requireUserId(req), provider, {
         userAgent,
         ipAddress,
       });

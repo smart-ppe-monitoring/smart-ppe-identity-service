@@ -155,7 +155,9 @@ export function maintenanceGuard(options?: MaintenanceGuardOptions) {
         if (user.roleId) {
           const userPermissions =
             await permissionCacheService.getRolePermissions(user.roleId);
-          req.user.permissions = Array.from(userPermissions);
+          if (req.user) {
+            req.user.permissions = Array.from(userPermissions);
+          }
 
           const hasBypassPermission = bypassPermissions.some((perm) =>
             userPermissions.has(perm),

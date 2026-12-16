@@ -5,6 +5,8 @@ import { mailConfig } from "../../config/mail.config";
 import { formatVietnamDateTime } from "../helpers/date.helper";
 import { escapeHtml } from "../helpers/template.helper";
 import { NOTIFICATION_SEVERITY } from "../constants/notification.constant";
+import { AppError } from "../errors/app-error";
+import { ERROR_CODE } from "../errors/error-code";
 
 // Force IPv4-first resolution in Node.js runtime to prevent ENETUNREACH on platforms without IPv6 routing (e.g. Render, Railway, Docker)
 try {
@@ -103,6 +105,7 @@ export class MailService {
         subject: options.subject,
         html: options.html,
       }),
+      signal: AbortSignal.timeout(10_000),
     });
 
     if (!response.ok) {
@@ -122,6 +125,7 @@ export class MailService {
         subject: options.subject,
         html: options.html,
       }),
+      signal: AbortSignal.timeout(10_000),
     });
 
     if (!response.ok) {
@@ -131,12 +135,15 @@ export class MailService {
   }
 
   private async dispatchEmail(options: SendMailOptions): Promise<void> {
+    let lastProviderError: unknown = null;
+
     // 1. Tầng 1 (Ưu tiên): Gửi qua Resend HTTPS REST API (Port 443 không bao giờ bị chặn trên Cloud)
     if (mailConfig.resendApiKey) {
       try {
         await this.sendViaResend(options);
         return;
       } catch (resendError: any) {
+        lastProviderError = resendError;
         console.warn(
           `[MailService] Resend dispatch failed (${resendError?.message || resendError}). Falling back...`,
         );
@@ -149,6 +156,7 @@ export class MailService {
         await this.sendViaWebhook(options);
         return;
       } catch (webhookError: any) {
+        lastProviderError = webhookError;
         console.warn(
           `[MailService] Webhook dispatch failed (${webhookError?.message || webhookError}). Falling back...`,
         );
@@ -157,10 +165,14 @@ export class MailService {
 
     // 3. Tầng 3: Gửi qua SMTP trực tiếp qua IPv4 với timeout ngắn
     if (!mailConfig.auth.user || !mailConfig.auth.pass) {
-      console.warn(
-        "[MailService] SMTP credentials not configured. Skipping email dispatch.",
+      if (lastProviderError) {
+        throw lastProviderError;
+      }
+      throw new AppError(
+        "Email delivery provider is not configured",
+        503,
+        ERROR_CODE.CONFIGURATION_ERROR,
       );
-      return;
     }
 
     const primaryPort = mailConfig.port || 587;
@@ -181,18 +193,45 @@ export class MailService {
         `[MailService] SMTP dispatch failed on port ${primaryPort} (${smtpError?.message || smtpError}). Retrying on alternative port ${altPort} over IPv4...`,
       );
       const fallbackTransporter = this.createTransporter(altPort, altSecure);
-      await fallbackTransporter.sendMail({
-        from: options.from || mailConfig.from,
-        to: options.to,
-        subject: options.subject,
-        html: options.html,
-      });
+      try {
+        await fallbackTransporter.sendMail({
+          from: options.from || mailConfig.from,
+          to: options.to,
+          subject: options.subject,
+          html: options.html,
+        });
+      } finally {
+        fallbackTransporter.close();
+      }
     }
   }
 
+  private assertMailConfiguredOrLogDev(
+    contextLabel: string,
+    debugLines: string[],
+  ): boolean {
+    if (mailConfig.isConfigured) {
+      return true;
+    }
+    if (envConfig.nodeEnv === "production") {
+      throw new AppError(
+        "Email delivery provider is not configured in production",
+        503,
+        ERROR_CODE.CONFIGURATION_ERROR,
+      );
+    }
+    console.warn(`-------- ${contextLabel} (DEV MODE) --------`);
+    for (const line of debugLines) {
+      console.warn(line);
+    }
+    console.warn("----------------------------------------------------");
+    return false;
+  }
+
   async sendVerificationEmail(email: string, token: string, fullName?: string) {
-    const verificationUrl = `${mailConfig.verificationUrl}?token=${token}`;
+    const verificationUrl = `${mailConfig.verificationUrl}?token=${encodeURIComponent(token)}`;
     const safeFullName = escapeHtml(fullName) || "bạn";
+    const safeVerificationUrl = escapeHtml(verificationUrl);
     const mailOptions: SendMailOptions = {
       from: mailConfig.from,
       to: email,
@@ -204,10 +243,10 @@ export class MailService {
           <p>Cảm ơn bạn đã đăng ký tài khoản.</p>
           <p>Vui lòng xác nhận địa chỉ email của bạn để kích hoạt tài khoản bằng cách click vào nút bên dưới:</p>
           <div style="text-align: center; margin: 30px 0;">
-            <a href="${verificationUrl}" style="background-color: #4CAF50; color: white; padding: 12px 24px; text-decoration: none; border-radius: 5px; font-weight: bold; display: inline-block;">Kích hoạt tài khoản</a>
+            <a href="${safeVerificationUrl}" style="background-color: #4CAF50; color: white; padding: 12px 24px; text-decoration: none; border-radius: 5px; font-weight: bold; display: inline-block;">Kích hoạt tài khoản</a>
           </div>
           <p>Hoặc bạn có thể sao chép liên kết dưới đây và dán vào trình duyệt của bạn:</p>
-          <p style="word-break: break-all; color: #888888;">${verificationUrl}</p>
+          <p style="word-break: break-all; color: #888888;">${safeVerificationUrl}</p>
           <p>Liên kết này sẽ có hiệu lực trong vòng 24 giờ.</p>
           <hr style="border: 0; border-top: 1px solid #e0e0e0; margin: 20px 0;" />
           <p style="font-size: 12px; color: #888888; text-align: center;">Nếu bạn không thực hiện yêu cầu này, vui lòng bỏ qua email này.</p>
@@ -215,13 +254,12 @@ export class MailService {
       `,
     };
 
-    if (!mailConfig.isConfigured) {
-      if (envConfig.nodeEnv !== "production") {
-        console.warn("-------- EMAIL VERIFICATION TOKEN (DEV MODE) --------");
-        console.warn(`To: ${email}`);
-        console.warn(`Link: ${verificationUrl}`);
-        console.warn("----------------------------------------------------");
-      }
+    if (
+      !this.assertMailConfiguredOrLogDev("EMAIL VERIFICATION TOKEN", [
+        `To: ${email}`,
+        `Link: ${verificationUrl}`,
+      ])
+    ) {
       return;
     }
 
@@ -244,8 +282,9 @@ export class MailService {
     token: string,
     fullName?: string,
   ) {
-    const resetUrl = `${mailConfig.resetPasswordUrl}?token=${token}`;
+    const resetUrl = `${mailConfig.resetPasswordUrl}?token=${encodeURIComponent(token)}`;
     const safeFullName = escapeHtml(fullName) || "bạn";
+    const safeResetUrl = escapeHtml(resetUrl);
     const mailOptions: SendMailOptions = {
       from: mailConfig.from,
       to: email,
@@ -257,10 +296,10 @@ export class MailService {
           <p>Chúng tôi nhận được yêu cầu khôi phục mật khẩu cho tài khoản liên kết với địa chỉ email này.</p>
           <p>Vui lòng click vào nút bên dưới để tiến hành đặt lại mật khẩu mới:</p>
           <div style="text-align: center; margin: 30px 0;">
-            <a href="${resetUrl}" style="background-color: #f44336; color: white; padding: 12px 24px; text-decoration: none; border-radius: 5px; font-weight: bold; display: inline-block;">Đặt lại mật khẩu</a>
+            <a href="${safeResetUrl}" style="background-color: #f44336; color: white; padding: 12px 24px; text-decoration: none; border-radius: 5px; font-weight: bold; display: inline-block;">Đặt lại mật khẩu</a>
           </div>
           <p>Hoặc bạn có thể sao chép liên kết dưới đây và dán vào trình duyệt của bạn:</p>
-          <p style="word-break: break-all; color: #888888;">${resetUrl}</p>
+          <p style="word-break: break-all; color: #888888;">${safeResetUrl}</p>
           <p>Liên kết này sẽ có hiệu lực trong vòng 1 giờ.</p>
           <hr style="border: 0; border-top: 1px solid #e0e0e0; margin: 20px 0;" />
           <p style="font-size: 12px; color: #888888; text-align: center;">Nếu bạn không thực hiện yêu cầu này, vui lòng bỏ qua email này. Mật khẩu của bạn sẽ không thay đổi.</p>
@@ -268,13 +307,12 @@ export class MailService {
       `,
     };
 
-    if (!mailConfig.isConfigured) {
-      if (envConfig.nodeEnv !== "production") {
-        console.warn("-------- EMAIL PASSWORD RESET TOKEN (DEV MODE) --------");
-        console.warn(`To: ${email}`);
-        console.warn(`Link: ${resetUrl}`);
-        console.warn("-------------------------------------------------------");
-      }
+    if (
+      !this.assertMailConfiguredOrLogDev("EMAIL PASSWORD RESET TOKEN", [
+        `To: ${email}`,
+        `Link: ${resetUrl}`,
+      ])
+    ) {
       return;
     }
 
@@ -334,15 +372,14 @@ export class MailService {
       `,
     };
 
-    if (!mailConfig.isConfigured) {
-      if (envConfig.nodeEnv !== "production") {
-        console.warn("-------- NEW DEVICE ALERT EMAIL (DEV MODE) --------");
-        console.warn(`To: ${email}`);
-        console.warn(`Device: ${details.deviceName}`);
-        console.warn(`IP: ${details.ipAddress}`);
-        console.warn(`Time: ${formattedDate}`);
-        console.warn("----------------------------------------------------");
-      }
+    if (
+      !this.assertMailConfiguredOrLogDev("NEW DEVICE ALERT EMAIL", [
+        `To: ${email}`,
+        `Device: ${details.deviceName}`,
+        `IP: ${details.ipAddress}`,
+        `Time: ${formattedDate}`,
+      ])
+    ) {
       return;
     }
 
@@ -362,8 +399,10 @@ export class MailService {
     token: string,
     fullName?: string,
   ) {
-    const deactivationUrl = `${mailConfig.deactivationUrl}?token=${token}`;
+    const deactivationUrl = `${mailConfig.deactivationUrl}?token=${encodeURIComponent(token)}`;
     const safeFullName = escapeHtml(fullName) || "bạn";
+    const safeDeactivationUrl = escapeHtml(deactivationUrl);
+    const safeToken = escapeHtml(token);
     const mailOptions: SendMailOptions = {
       from: mailConfig.from,
       to: email,
@@ -383,12 +422,12 @@ export class MailService {
 
           <p>Nếu bạn thực sự muốn tiếp tục, vui lòng click vào nút xác nhận bên dưới:</p>
           <div style="text-align: center; margin: 30px 0;">
-            <a href="${deactivationUrl}" style="background-color: #d32f2f; color: white; padding: 12px 24px; text-decoration: none; border-radius: 5px; font-weight: bold; display: inline-block;">Xác nhận vô hiệu hóa tài khoản</a>
+            <a href="${safeDeactivationUrl}" style="background-color: #d32f2f; color: white; padding: 12px 24px; text-decoration: none; border-radius: 5px; font-weight: bold; display: inline-block;">Xác nhận vô hiệu hóa tài khoản</a>
           </div>
 
           <p>Hoặc sử dụng mã xác nhận (Token) trực tiếp qua ứng dụng:</p>
           <div style="background-color: #f5f5f5; padding: 10px; border-radius: 4px; font-family: monospace; font-size: 14px; word-break: break-all; text-align: center;">
-            ${token}
+            ${safeToken}
           </div>
 
           <p style="color: #666; font-size: 13px; margin-top: 15px;">Yêu cầu này sẽ tự động hết hạn sau <strong>15 phút</strong>.</p>
@@ -398,18 +437,13 @@ export class MailService {
       `,
     };
 
-    if (!mailConfig.isConfigured) {
-      if (envConfig.nodeEnv !== "production") {
-        console.warn(
-          "-------- EMAIL ACCOUNT DEACTIVATION TOKEN (DEV MODE) --------",
-        );
-        console.warn(`To: ${email}`);
-        console.warn(`Token: ${token}`);
-        console.warn(`Link: ${deactivationUrl}`);
-        console.warn(
-          "--------------------------------------------------------------",
-        );
-      }
+    if (
+      !this.assertMailConfiguredOrLogDev("EMAIL ACCOUNT DEACTIVATION TOKEN", [
+        `To: ${email}`,
+        `Token: ${token}`,
+        `Link: ${deactivationUrl}`,
+      ])
+    ) {
       return;
     }
 
@@ -469,15 +503,14 @@ export class MailService {
       `,
     };
 
-    if (!mailConfig.isConfigured) {
-      if (envConfig.nodeEnv !== "production") {
-        console.warn("-------- OTP EMAIL (DEV MODE) --------");
-        console.warn(`To: ${email}`);
-        console.warn(`Purpose: ${purpose}`);
-        console.warn(`OTP: ${otp}`);
-        console.warn(`Expires In: ${formattedMinutes} minutes`);
-        console.warn("---------------------------------------");
-      }
+    if (
+      !this.assertMailConfiguredOrLogDev("OTP EMAIL", [
+        `To: ${email}`,
+        `Purpose: ${purpose}`,
+        `OTP: ${otp}`,
+        `Expires In: ${formattedMinutes} minutes`,
+      ])
+    ) {
       return;
     }
 
@@ -507,13 +540,12 @@ export class MailService {
       html,
     };
 
-    if (!mailConfig.isConfigured) {
-      if (envConfig.nodeEnv !== "production") {
-        console.warn("-------- RAW EMAIL (DEV MODE) --------");
-        console.warn(`To: ${to}`);
-        console.warn(`Subject: ${subject}`);
-        console.warn("--------------------------------------");
-      }
+    if (
+      !this.assertMailConfiguredOrLogDev("RAW EMAIL", [
+        `To: ${to}`,
+        `Subject: ${subject}`,
+      ])
+    ) {
       return;
     }
 

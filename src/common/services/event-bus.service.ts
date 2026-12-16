@@ -39,8 +39,10 @@ const isTestEnv =
   process.env.npm_lifecycle_event === "test";
 
 export class EventBusService {
+  private static readonly MAX_IN_MEMORY_QUEUE_SIZE = 5000;
   private queue?: Queue<EventEnvelope>;
   private notificationQueue?: Queue<EventEnvelope>;
+  private mediaQueue?: Queue<EventEnvelope>;
   private dlqQueue?: Queue<DlqRecord>;
   private redisConnection?: IORedis;
   private isRedisAvailable = false;
@@ -123,6 +125,11 @@ export class EventBusService {
 
       this.notificationQueue = new Queue<EventEnvelope>(
         EVENT_BUS_CONSTANTS.NOTIFICATION_QUEUE_NAME,
+        queueOptions,
+      );
+
+      this.mediaQueue = new Queue<EventEnvelope>(
+        EVENT_BUS_CONSTANTS.MEDIA_QUEUE_NAME,
         queueOptions,
       );
 
@@ -229,6 +236,21 @@ export class EventBusService {
     if (this.isRedisAvailable) {
       try {
         if (
+          envelope.name === EVENT_NAMES.USER_SOFT_DELETED &&
+          envConfig.media.standalone &&
+          this.mediaQueue &&
+          this.queue
+        ) {
+          await this.queue.add(envelope.name, envelope, {
+            jobId: envelope.id,
+          });
+          await this.mediaQueue.add(envelope.name, envelope, {
+            jobId: `${envelope.id}:media`,
+          });
+          return true;
+        }
+
+        if (
           envConfig.notification.standalone &&
           this.notificationEventNames.has(envelope.name) &&
           this.notificationQueue
@@ -254,7 +276,13 @@ export class EventBusService {
       return false;
     }
 
-    // In-memory queue fallback
+    // In-memory queue fallback (bounded to prevent unbounded heap growth when Redis is down)
+    if (this.inMemoryQueue.length >= EventBusService.MAX_IN_MEMORY_QUEUE_SIZE) {
+      console.warn(
+        `[EventBus] inMemoryQueue capacity (${EventBusService.MAX_IN_MEMORY_QUEUE_SIZE}) reached; dropping oldest fallback event`,
+      );
+      this.inMemoryQueue.shift();
+    }
     this.inMemoryQueue.push({
       id: envelope.id,
       envelope,
@@ -547,8 +575,10 @@ export class EventBusService {
     ) {
       try {
         clone.verifyToken = decryptSecret(clone.verifyToken.slice(4));
-      } catch {
-        // Giữ nguyên nếu giải mã thất bại
+      } catch (err) {
+        if (!isTestEnv) {
+          throw err;
+        }
       }
     }
 
@@ -559,8 +589,10 @@ export class EventBusService {
     ) {
       try {
         clone.resetToken = decryptSecret(clone.resetToken.slice(4));
-      } catch {
-        // Giữ nguyên nếu giải mã thất bại
+      } catch (err) {
+        if (!isTestEnv) {
+          throw err;
+        }
       }
     }
 
@@ -573,8 +605,10 @@ export class EventBusService {
         clone.deactivationToken = decryptSecret(
           clone.deactivationToken.slice(4),
         );
-      } catch {
-        // Giữ nguyên nếu giải mã thất bại
+      } catch (err) {
+        if (!isTestEnv) {
+          throw err;
+        }
       }
     }
 
@@ -608,6 +642,9 @@ export class EventBusService {
     }
     if (this.notificationQueue) {
       await this.notificationQueue.close().catch(() => {});
+    }
+    if (this.mediaQueue) {
+      await this.mediaQueue.close().catch(() => {});
     }
     if (this.dlqQueue) {
       await this.dlqQueue.close().catch(() => {});

@@ -1,4 +1,6 @@
 import { Request, Response, NextFunction } from "express";
+import { AppError } from "../../common/errors/app-error";
+import { ERROR_CODE } from "../../common/errors/error-code";
 import {
   IntegrationService,
   integrationService,
@@ -9,6 +11,13 @@ export class IntegrationController {
   constructor(
     private readonly service: IntegrationService = integrationService,
   ) {}
+
+  private requireUserId(req: Request): string {
+    if (!req.user?.id) {
+      throw new AppError("Unauthorized", 401, ERROR_CODE.UNAUTHORIZED);
+    }
+    return req.user.id;
+  }
 
   private getAuditMetadata(req: Request): AuditMetadata {
     return {
@@ -25,7 +34,7 @@ export class IntegrationController {
   ): Promise<void> => {
     try {
       const result = await this.service.createApiKey(
-        req.user.id,
+        this.requireUserId(req),
         req.body,
         this.getAuditMetadata(req),
       );
@@ -46,7 +55,7 @@ export class IntegrationController {
     next: NextFunction,
   ): Promise<void> => {
     try {
-      const result = await this.service.listApiKeys(req.user.id);
+      const result = await this.service.listApiKeys(this.requireUserId(req));
       res.json({
         success: true,
         data: result,
@@ -63,7 +72,7 @@ export class IntegrationController {
   ): Promise<void> => {
     try {
       await this.service.deleteApiKey(
-        req.user.id,
+        this.requireUserId(req),
         req.params.id,
         this.getAuditMetadata(req),
       );
@@ -84,7 +93,7 @@ export class IntegrationController {
     try {
       const isActive = req.body.isActive;
       await this.service.toggleApiKey(
-        req.user.id,
+        this.requireUserId(req),
         req.params.id,
         isActive,
         this.getAuditMetadata(req),
@@ -106,7 +115,7 @@ export class IntegrationController {
   ): Promise<void> => {
     try {
       const result = await this.service.createWebhook(
-        req.user.id,
+        this.requireUserId(req),
         req.body,
         this.getAuditMetadata(req),
       );
@@ -127,7 +136,7 @@ export class IntegrationController {
     next: NextFunction,
   ): Promise<void> => {
     try {
-      const result = await this.service.listWebhooks(req.user.id);
+      const result = await this.service.listWebhooks(this.requireUserId(req));
       res.json({
         success: true,
         data: result,
@@ -144,7 +153,7 @@ export class IntegrationController {
   ): Promise<void> => {
     try {
       const result = await this.service.getWebhookById(
-        req.user.id,
+        this.requireUserId(req),
         req.params.id,
       );
       res.json({
@@ -163,7 +172,7 @@ export class IntegrationController {
   ): Promise<void> => {
     try {
       await this.service.updateWebhook(
-        req.user.id,
+        this.requireUserId(req),
         req.params.id,
         req.body,
         this.getAuditMetadata(req),
@@ -184,7 +193,7 @@ export class IntegrationController {
   ): Promise<void> => {
     try {
       await this.service.deleteWebhook(
-        req.user.id,
+        this.requireUserId(req),
         req.params.id,
         this.getAuditMetadata(req),
       );
@@ -204,7 +213,7 @@ export class IntegrationController {
   ): Promise<void> => {
     try {
       const result = await this.service.testPingWebhook(
-        req.user.id,
+        this.requireUserId(req),
         req.params.id,
       );
       res.json({
@@ -224,7 +233,7 @@ export class IntegrationController {
     try {
       const { items, total, page, limit, totalPages } =
         await this.service.listDeliveries(
-          req.user.id,
+          this.requireUserId(req),
           req.params.id,
           req.query as any,
         );
@@ -245,7 +254,7 @@ export class IntegrationController {
   ): Promise<void> => {
     try {
       const result = await this.service.retryDelivery(
-        req.user.id,
+        this.requireUserId(req),
         req.params.deliveryId,
         this.getAuditMetadata(req),
       );

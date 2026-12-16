@@ -44,6 +44,7 @@ export type IncidentSeverity =
  */
 export const EVIDENCE_TYPE = {
   SNAPSHOT: "SNAPSHOT",
+  REFERENCE_SNAPSHOT: "REFERENCE_SNAPSHOT",
   VIDEO_CLIP: "VIDEO_CLIP",
 } as const;
 
@@ -67,10 +68,24 @@ export type AssignmentStatus =
 export const EVIDENCE_ACCESS_ACTION = {
   VIEW: "VIEW",
   DOWNLOAD: "DOWNLOAD",
+  VERIFY: "VERIFY",
+  DELETE: "DELETE",
 } as const;
 
 export type EvidenceAccessAction =
   (typeof EVIDENCE_ACCESS_ACTION)[keyof typeof EVIDENCE_ACCESS_ACTION];
+
+/**
+ * Bộ lọc vòng đời sự cố gắn với bằng chứng
+ */
+export const EVIDENCE_LIFECYCLE_FILTER = {
+  ACTIVE: "ACTIVE",
+  OPEN: "OPEN",
+  ARCHIVED: "ARCHIVED",
+} as const;
+
+export type EvidenceLifecycleFilter =
+  (typeof EVIDENCE_LIFECYCLE_FILTER)[keyof typeof EVIDENCE_LIFECYCLE_FILTER];
 
 /**
  * Bản đồ các bước chuyển trạng thái hợp lệ trong Incident Lifecycle
@@ -88,3 +103,14 @@ export const VALID_INCIDENT_TRANSITIONS: Record<
   [INCIDENT_STATUS.RESOLVED]: [INCIDENT_STATUS.CLOSED],
   [INCIDENT_STATUS.CLOSED]: [],
 };
+
+/**
+ * Tên sự kiện Transactional Outbox của Incident Service
+ */
+export const INCIDENT_OUTBOX_EVENT = {
+  CREATED: "ppe.incident.created",
+  ASSIGNED: "ppe.incident.assigned",
+  RESOLVED: "ppe.incident.resolved",
+  STATUS_CHANGED: "ppe.incident.status_changed",
+  COMMENTED: "ppe.incident.commented",
+} as const;

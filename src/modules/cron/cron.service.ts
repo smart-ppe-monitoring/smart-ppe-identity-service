@@ -742,8 +742,14 @@ export class CronService {
     const activeKeySet = new Set<string>();
 
     for (const url of activeUrls) {
-      // url có dạng https://.../avatars/user-id/xyz.webp -> lấy 'avatars/user-id/xyz.webp'
-      const match = url.match(/avatars\/.+$/);
+      let pathname = url;
+      try {
+        pathname = new URL(url).pathname;
+      } catch {
+        pathname = url.split(/[?#]/)[0] || "";
+      }
+      // url có dạng https://.../avatars/user-id/xyz.webp?X-Amz-... -> lấy 'avatars/user-id/xyz.webp'
+      const match = pathname.match(/avatars\/.+$/);
       if (match) {
         activeKeySet.add(match[0]);
       }
@@ -1226,17 +1232,18 @@ export class CronService {
   }> {
     const durationDays = options.period === "WEEKLY" ? 7 : 1;
     const prevDate = new Date(Date.now() - durationDays * 24 * 60 * 60 * 1000);
+    const yesterdayDate = new Date(Date.now() - 24 * 60 * 60 * 1000);
     const startDateStr = formatVietnamDate(prevDate);
-    const endDateStr = formatVietnamDate(
-      new Date(Date.now() - 24 * 60 * 60 * 1000),
-    );
+    const endDateStr = formatVietnamDate(yesterdayDate);
+    const startIso = formatVietnamDate(prevDate, "YYYY-MM-DD");
+    const endIso = formatVietnamDate(yesterdayDate, "YYYY-MM-DD");
 
     const { startOfDay: startDate } = getVietnamDayRange(startDateStr);
     const { endOfDay: endDate } = getVietnamDayRange(endDateStr);
 
     const [localStats, reportingStats, admins] = await Promise.all([
       this.repository.getActivityStats(startDate, endDate),
-      this.fetchReportingSummaryStats(startDateStr, endDateStr),
+      this.fetchReportingSummaryStats(startIso, endIso),
       this.repository.findAdminUsers(),
     ]);
     const stats = {

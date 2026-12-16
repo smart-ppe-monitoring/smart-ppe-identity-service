@@ -118,13 +118,12 @@ export async function authMiddleware(
       return;
     }
 
-    // SEC-01: Chặn tuyệt đối token tạm thời khác (2FA verification / temp token) truy cập tài nguyên bảo vệ
+    // SEC-01: Chặn tuyệt đối token thiếu purpose hoặc token tạm thời khác (2FA / TEMP / REFRESH)
     if (
       !payload ||
       payload.purpose === JWT_PURPOSE.TWO_FACTOR ||
       payload.type === "TEMP" ||
-      (payload.purpose &&
-        payload.purpose !== JWT_PURPOSE.ACCESS &&
+      (payload.purpose !== JWT_PURPOSE.ACCESS &&
         !(isStreamPath && payload.purpose === JWT_PURPOSE.SSE_STREAM_TICKET))
     ) {
       next(
@@ -156,7 +155,19 @@ export async function authMiddleware(
     }
 
     // Xác thực trạng thái người dùng (cached 60s) chống dùng JWT cũ khi tài khoản bị khóa hoặc xóa mềm
-    const userState = await permissionCacheService.getUserState(payload.id);
+    let userState: Awaited<ReturnType<typeof permissionCacheService.getUserState>>;
+    try {
+      userState = await permissionCacheService.getUserState(payload.id);
+    } catch (err: any) {
+      next(
+        new AppError(
+          `Không thể kiểm tra trạng thái tài khoản lúc này: ${err?.message || "Database unavailable"}`,
+          503,
+          ERROR_CODE.SERVICE_UNAVAILABLE,
+        ),
+      );
+      return;
+    }
     if (!userState || !userState.isActive || userState.deletedAt) {
       next(
         new AppError(

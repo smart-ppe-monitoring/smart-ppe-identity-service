@@ -116,24 +116,29 @@ async function handleShutdown(signal: string) {
     ]);
     console.log("[Server] BullMQ & background workers stopped.");
 
-    // 5. Close BullMQ queues, EventBus & Redis connections
-    await webhookQueue.close();
-    await cronQueue.close();
-    await eventBus.close();
-    await maintenanceCacheService.close();
-    await systemConfigService.close();
-    await permissionCacheService.close();
-    await healthService.close();
-    await closeSharedRateLimitRedisClient();
+    // 5. Close BullMQ queues, EventBus & Redis connections (Promise.allSettled so Prisma still disconnects)
+    await Promise.allSettled([
+      webhookQueue.close(),
+      cronQueue.close(),
+      cronService.close(),
+      eventBus.close(),
+      maintenanceCacheService.close(),
+      systemConfigService.close(),
+      permissionCacheService.close(),
+      healthService.close(),
+      closeSharedRateLimitRedisClient(),
+    ]);
     console.log("[Server] SSE, Redis, EventBus & Queue connections closed.");
 
-    // 5. Disconnect Prisma DB client
+    // 6. Disconnect Prisma DB client
     await prisma.$disconnect();
     console.log("[Server] Database client disconnected.");
 
+    const isFatalSignal =
+      signal === "UNHANDLED_REJECTION" || signal === "UNCAUGHT_EXCEPTION";
     console.log("[Server] Graceful shutdown completed cleanly.");
     clearTimeout(forceExitTimer);
-    process.exit(0);
+    process.exit(isFatalSignal ? 1 : 0);
   } catch (err: any) {
     console.error("[Server] Error during graceful shutdown:", err.message);
     clearTimeout(forceExitTimer);

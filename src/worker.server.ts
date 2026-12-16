@@ -24,6 +24,7 @@ import { notificationSubscriber } from "./common/subscribers/notification.subscr
 import { authCleanupSubscriber } from "./common/subscribers/auth-cleanup.subscriber";
 import { storageCleanupSubscriber } from "./common/subscribers/storage-cleanup.subscriber";
 import { webhookSubscriber } from "./common/subscribers/webhook.subscriber";
+import { auditLogSubscriber } from "./common/subscribers/audit-log.subscriber";
 import { eventBus } from "./common/services/event-bus.service";
 import { healthService } from "./modules/health/health.service";
 import { closeSharedRateLimitRedisClient } from "./middlewares/rate-limit.middleware";
@@ -54,6 +55,7 @@ export async function startWorkerProcess(): Promise<void> {
   }
   authCleanupSubscriber.register();
   webhookSubscriber.register();
+  auditLogSubscriber.register();
 
   // Ensure default system configs are ready
   await systemConfigService.ensureDefaultConfigs().catch((err) => {
@@ -131,9 +133,11 @@ export async function handleWorkerShutdown(signal: string): Promise<void> {
     console.log("[Worker Server] Database client disconnected.");
 
     console.log("[Worker Server] Graceful shutdown completed cleanly.");
+    const isFatalSignal =
+      signal === "UNHANDLED_REJECTION" || signal === "UNCAUGHT_EXCEPTION";
     clearTimeout(forceExitTimer);
     if (process.env.NODE_ENV !== "test") {
-      process.exit(0);
+      process.exit(isFatalSignal ? 1 : 0);
     }
   } catch (err: any) {
     console.error(
