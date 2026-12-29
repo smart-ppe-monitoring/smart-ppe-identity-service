@@ -24,6 +24,11 @@ export const KAFKA_TOPICS = {
   PPE_SITE_DELETED: "ppe.site.deleted",
   PPE_ZONE_DELETED: "ppe.zone.deleted",
 
+  // Sự kiện đồng bộ cấu hình nóng & danh mục quy tắc động (Phase 2/3)
+  PPE_CATALOG_UPDATED: "ppe.catalog.updated",
+  PPE_RULES_UPDATED: "ppe.rules.updated",
+  PPE_AI_MODEL_DEPLOYED: "ppe.ai_model.deployed",
+
   // Dead Letter Queue cho các tin nhắn lỗi / poison pills
   PPE_DEAD_LETTER_QUEUE: "ppe.dead-letter-queue",
 } as const;
