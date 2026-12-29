@@ -37,8 +37,10 @@ export const PPE_VIOLATION_TYPES = {
   NO_GLOVES: "NO_GLOVES",
   NO_GOGGLES: "NO_GOGGLES",
   NO_HARNESS: "NO_HARNESS",
+  /** @deprecated Legacy alias of RESTRICTED_AREA; kept for backward compatibility. */
   UNAUTHORIZED_ZONE: "UNAUTHORIZED_ZONE",
   RESTRICTED_AREA: "RESTRICTED_AREA",
+  MULTI_VIOLATION: "MULTI_VIOLATION",
 } as const;
 
 export type PPEViolationType =

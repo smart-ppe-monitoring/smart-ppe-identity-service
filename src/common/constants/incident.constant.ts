@@ -14,7 +14,8 @@ export type IncidentStatus =
   (typeof INCIDENT_STATUS)[keyof typeof INCIDENT_STATUS];
 
 /**
- * Loại vi phạm PPE
+ * Loại vi phạm PPE (tập mã chuẩn cốt lõi; tương thích ngược trước khi chuyển sang danh mục động ở Giai đoạn 2).
+ * Xem thêm PPE_VIOLATION_TYPES trong kafka.constant.ts cho các mã mở rộng.
  */
 export const VIOLATION_TYPE = {
   NO_HELMET: "NO_HELMET",

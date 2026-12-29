@@ -24,19 +24,11 @@ export type RestrictedAreaStatus =
   (typeof RESTRICTED_AREA_STATUS)[keyof typeof RESTRICTED_AREA_STATUS];
 
 export const DEFAULT_SAFETY_CONFIG = {
-  CONFIDENCE_THRESHOLD: 0.8,
-  HELMET_CONFIRMATION_DURATION: 2,
-  CONFIRMATION_DURATION: 2,
-  VEST_CONFIRMATION_DURATION: 4,
-  COOLDOWN_DURATION: 30,
-  ENABLE_NO_HELMET: true,
-  ENABLE_NO_VEST: true,
-  ENABLE_RESTRICTED_AREA: true,
-
   confidenceThreshold: 0.8,
   helmetConfirmationDuration: 2,
   confirmationDuration: 2,
   vestConfirmationDuration: 4,
+  restrictedAreaConfirmationDuration: 2,
   cooldownDuration: 30,
   enableNoHelmet: true,
   enableNoVest: true,
