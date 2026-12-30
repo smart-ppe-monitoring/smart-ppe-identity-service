@@ -1,78 +1,63 @@
 # smart-ppe-identity-service
 
-> **Identity & Access Management (IAM) Microservice (:9999)** cho Hệ thống Giám sát An toàn Lao động Thông minh (**Smart PPE Monitoring System**). Dịch vụ lõi đảm nhiệm xác thực người dùng, phân quyền RBAC phân cấp, phát hành và kiểm chứng Asymmetric JWT RS256, chuẩn hóa JWKS (RFC 7517), xác thực 2 bước (TOTP 2FA) và quản trị vòng đời tài khoản theo chuẩn **D08.pdf (Mục 3.5 & Task BE-03)**.
+**English** | [Tiếng Việt](./README.vi.md)
+
+Identity & Access Management (IAM) and platform administration microservice (`:9999`) for **Smart PPE Monitoring**, built with **Node.js**, **Express**, **TypeScript**, **Prisma**, **PostgreSQL (`ppe_identity_db`)**, and **Redis**.
+
+> Part of [`smart-ppe-monitoring`](https://github.com/smart-ppe-monitoring). See [ADR-001: Decentralized RS256 JWKS & Distributed Revocation](https://github.com/smart-ppe-monitoring/smart-ppe-infra/blob/develop/docs/adr/001-decentralized-rs256-jwks-and-revocation.md) and [ADR-005: Defense-in-Depth Security Hardening](https://github.com/smart-ppe-monitoring/smart-ppe-infra/blob/develop/docs/adr/005-defense-in-depth-security-hardening.md).
 
 ---
 
-## 🏛️ Trách nhiệm kiến trúc (Architectural Responsibilities)
+## Core Responsibilities
 
-1. **Xác thực & Ủy quyền (Authentication & Authorization)**:
-   - Đăng ký, đăng nhập tài khoản Cán bộ an toàn, Quản trị viên, Giám sát viên công trường.
-   - Cơ chế bảo mật: Khóa tài khoản sau 5 lần nhập sai (`failed_login_attempts`), chính sách mật khẩu phức tạp và bắt buộc đổi mật khẩu khi cần.
-   - Cấp phát Access Token (15 phút) và Refresh Token xoay vòng (Token Rotation) có phát hiện tái sử dụng trái phép (Token Reuse Detection).
-
-2. **Chữ ký số bất đối xứng (Asymmetric JWT & RFC 7517 JWKS)**:
-   - Sử dụng thuật toán ký RS256 với cặp khóa RSA 2048-bit.
-   - Cung cấp endpoint công khai `/.well-known/jwks.json` để các vệ tinh microservices khác (`site-service`, `camera-service`, `incident-service`, `notification-service`) thẩm định chữ ký token cục bộ trong bộ nhớ RAM mà không tạo nút thắt cổ chai (Decoupled Auth Propagation).
-
-3. **Phân quyền dựa trên vai trò phân cấp (Dynamic RBAC)**:
-   - Hệ thống 34 quyền chuẩn hóa (`SYSTEM_PERMISSIONS`) bao phủ toàn bộ các miền nghiệp vụ.
-   - Quản lý gán vai trò (`ADMIN`, `MANAGER`, `USER`) và tùy biến quyền hạn linh hoạt.
-
-4. **Bảo mật nâng cao (Advanced Security Controls)**:
-   - Xác thực 2 bước đa yếu tố (TOTP 2FA) qua Google Authenticator kèm mã dự phòng (Backup Codes).
-   - Chống bot tự động qua Cloudflare Turnstile CAPTCHA.
-   - Chế độ bảo trì hệ thống toàn cục (`maintenanceGuard`) với danh sách IP đặc quyền (Bypass IPs).
+- **Asymmetric Authentication (RS256 + RFC 7517 JWKS):** Issues 15-minute access tokens signed with an RSA 2048-bit private key (no HS256 fallback) and publishes `/.well-known/jwks.json` so satellite services verify tokens offline without calling Identity Service.
+- **Session Lifecycle & Distributed Revocation:** Rotating refresh tokens with reuse detection, session/device management, and immediate revocation via Redis timestamps (`auth:revoked_before:*`, `auth:role_revoked_before:*`) + Kafka (`ppe.auth.revocation_event`).
+- **Dynamic RBAC (59 Permissions):** Built-in core roles (`ADMIN`, `SAFETY_MANAGER`, `SAFETY_OFFICER`, `USER`) plus custom roles (such as a read-only `DEMO_VIEWER`), role hierarchy anti-escalation guards, and strict API-key permission scoping.
+- **Account Security & OAuth:** TOTP 2FA with backup codes and 5-attempt lockout (`423`), Google OAuth with audience verification, Cloudflare Turnstile bot protection, password length caps (`max 128`), mandatory temporary password rotation, and Tombstone soft-delete with email/phone restoration.
+- **Platform Administration:** System configs & feature flags (with secret redaction), Maintenance Mode (`FULL` / `READ_ONLY` with dynamic bypass policies), immutable Audit Logs (cross-service ingestion + bounded retention), and Redis-locked Scheduled Cron Jobs.
 
 ---
 
-## 🔌 Đặc tả kỹ thuật (Technical Specifications)
+## Architecture (5-Layer Pattern)
 
-- **Cổng dịch vụ (Service Port)**: `9999` (Prefix qua API Gateway: `/api/v1/auth`, `/api/v1/users`, `/api/v1/rbac`, `/api/v1/system`, `/api/v1/integration`)
-- **Cơ sở dữ liệu (Database)**: PostgreSQL (`ppe_identity_db`), Prisma ORM
-- **Cơ chế Token**: JWT RS256 (RFC 7519, RFC 7517)
-- **Cache & Event Bus**: Redis, BullMQ (Outbox Relay)
+Every domain module follows `Route -> Validation (Zod) -> Controller -> Service -> Repository`, with M2M `*InternalRouter` routes isolated behind `requireInternalServiceToken` and public `/api/v1` prefixes protected by `requireGatewayOrigin`.
 
 ---
 
-## 🚀 Khởi chạy cục bộ (Local Development)
+## Local Setup & Commands
 
 ```bash
-# 1. Cài đặt dependencies
+# 1. Install dependencies
 pnpm install
 
-# 2. Cấu hình biến môi trường
+# 2. Configure environment
 cp .env.example .env
 
-# 3. Tạo cặp khóa RSA 2048-bit (nếu chưa có)
+# 3. Generate RSA 2048-bit key pair (local dev only — never commit keys/)
 openssl genrsa -out keys/private.key.pem 2048
 openssl rsa -in keys/private.key.pem -pubout -out keys/public.key.pem
 
-# 4. Sinh Prisma Client và chạy migration
+# 4. Generate Prisma client, migrate & seed (seed is blocked in production)
 pnpm run prisma:generate
-pnpm run db:migrate
-
-# 5. Nạp dữ liệu ban đầu (Roles, Permissions, Super Admin)
+pnpm run db:migrate:deploy
 pnpm run db:seed
 
-# 6. Chạy server phát triển
-pnpm run dev
-# Server lắng nghe tại http://localhost:9999
+# 5. Start development server (:9999)
+pnpm dev
 ```
 
----
-
-## 🧪 Kiểm thử tự động (Unit & Integration Tests)
+### Verification Commands
 
 ```bash
+pnpm exec tsc --noEmit
+pnpm run build
 pnpm test
 ```
 
 ---
 
-## 🐳 Triển khai Docker
+## Security Notes
 
-```bash
-docker build -t smart-ppe-identity-service .
-docker run -p 9999:9999 --env-file .env smart-ppe-identity-service
-```
+- `keys/` and `*.pem` are excluded from Docker build contexts via `.dockerignore`.
+- Never commit `.env` files or expose real secrets in logs or API responses.
+- For complete system orchestration and ADRs, see [`smart-ppe-infra`](https://github.com/smart-ppe-monitoring/smart-ppe-infra).
