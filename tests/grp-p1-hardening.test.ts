@@ -113,8 +113,8 @@ describe("GRP-P1-03 & GRP-P1-04: Identity hardening, queue isolation & constants
     }
 
     assert.equal(NOTIFICATION_CHANNEL.ZALO_BOT, "ZALO_BOT");
-    assert.equal(DEFAULT_SAFETY_CONFIG.CONFIRMATION_DURATION, 2);
-    assert.equal(DEFAULT_SAFETY_CONFIG.HELMET_CONFIRMATION_DURATION, 2);
-    assert.equal(DEFAULT_SAFETY_CONFIG.VEST_CONFIRMATION_DURATION, 4);
+    assert.equal(DEFAULT_SAFETY_CONFIG.confirmationDuration, 2);
+    assert.equal(DEFAULT_SAFETY_CONFIG.helmetConfirmationDuration, 2);
+    assert.equal(DEFAULT_SAFETY_CONFIG.vestConfirmationDuration, 4);
   });
 });
