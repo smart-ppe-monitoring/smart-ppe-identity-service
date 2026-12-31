@@ -47,6 +47,7 @@ export const EVIDENCE_TYPE = {
   SNAPSHOT: "SNAPSHOT",
   REFERENCE_SNAPSHOT: "REFERENCE_SNAPSHOT",
   VIDEO_CLIP: "VIDEO_CLIP",
+  RAW_FRAME: "RAW_FRAME",
 } as const;
 
 export type EvidenceType =
