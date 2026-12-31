@@ -18,6 +18,12 @@ export const GATEWAY_HEADERS = {
   REQUEST_ID: "x-request-id",
 
   /**
+   * Distributed Trace Correlation ID xuyên suốt HTTP / Outbox / Kafka.
+   * Format: UUIDv7 (time-ordered, chuẩn RFC 9562).
+   */
+  TRACE_ID: "x-trace-id",
+
+  /**
    * Địa chỉ IP thực của client sau khi đi qua Traefik / Cloudflare.
    * Traefik inject header này thay thế cho x-forwarded-for (chống spoofing).
    */

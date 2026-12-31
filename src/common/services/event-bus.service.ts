@@ -1,6 +1,11 @@
 import { Queue, QueueOptions } from "bullmq";
 import IORedis from "ioredis";
 import { uuidv7 } from "uuidv7";
+import {
+  extractTraceIdFromPayload,
+  getTraceId,
+  runWithTraceContext,
+} from "../helpers/trace-context.helper";
 import { Prisma } from "@prisma/client";
 import { envConfig } from "../../config/env.config";
 import { encryptSecret, decryptSecret } from "../helpers/crypto.helper";
@@ -176,8 +181,8 @@ export class EventBusService {
       payload,
       aggregateId: options?.aggregateId ?? null,
       timestamp: Date.now(),
-      traceId: options?.traceId,
-      source: "template-be-core",
+      traceId: options?.traceId ?? getTraceId(),
+      source: "identity-service",
     };
 
     const useOutbox = options?.useOutbox ?? true;
@@ -468,52 +473,59 @@ export class EventBusService {
       let publishedCount = 0;
 
       for (const record of pendingRecords) {
-        try {
-          const decryptedPayload = this.decryptSensitivePayloadFields(
-            record.payload,
-          );
+        const traceId = extractTraceIdFromPayload(record.payload) || record.id;
+        await runWithTraceContext(
+          { traceId, requestId: traceId, service: "identity-service", source: "outbox" },
+          async () => {
+            try {
+              const decryptedPayload = this.decryptSensitivePayloadFields(
+                record.payload,
+              );
 
-          const envelope: EventEnvelope = {
-            id: record.id,
-            name: record.eventType as EventName,
-            payload: decryptedPayload,
-            aggregateId: record.aggregateId,
-            timestamp: record.createdAt.getTime(),
-            source: "template-be-outbox-relay",
-          };
+              const envelope: EventEnvelope = {
+                id: record.id,
+                name: record.eventType as EventName,
+                payload: decryptedPayload,
+                aggregateId: record.aggregateId,
+                timestamp: record.createdAt.getTime(),
+                traceId,
+                source: "identity-service-outbox-relay",
+              };
 
-          // Nếu tiến trình hiện tại có handler cho sự kiện này -> dispatch trực tiếp
-          if (
-            this.handlers.has(record.eventType) &&
-            (this.handlers.get(record.eventType)?.size || 0) > 0
-          ) {
-            await this.dispatchDirectly(envelope);
-            await this.outboxRepo.markPublished(record.id);
-            publishedCount++;
-          } else {
-            // Ngược lại (ví dụ worker relay sự kiện của satellite notification-service):
-            // Chỉ đánh dấu PUBLISHED khi enqueue bền vào BullMQ/Redis thành công
-            const enqueuedDurably = await this.enqueueEnvelope(envelope, {
-              skipInMemoryFallback: true,
-            });
-            if (enqueuedDurably) {
-              await this.outboxRepo.markPublished(record.id);
-              publishedCount++;
-            } else {
+              // Nếu tiến trình hiện tại có handler cho sự kiện này -> dispatch trực tiếp
+              if (
+                this.handlers.has(record.eventType) &&
+                (this.handlers.get(record.eventType)?.size || 0) > 0
+              ) {
+                await this.dispatchDirectly(envelope);
+                await this.outboxRepo.markPublished(record.id);
+                publishedCount++;
+              } else {
+                // Ngược lại (ví dụ worker relay sự kiện của satellite notification-service):
+                // Chỉ đánh dấu PUBLISHED khi enqueue bền vào BullMQ/Redis thành công
+                const enqueuedDurably = await this.enqueueEnvelope(envelope, {
+                  skipInMemoryFallback: true,
+                });
+                if (enqueuedDurably) {
+                  await this.outboxRepo.markPublished(record.id);
+                  publishedCount++;
+                } else {
+                  await this.outboxRepo.markFailed(
+                    record.id,
+                    "Durable BullMQ queue unavailable during outbox relay",
+                    EVENT_BUS_CONSTANTS.DEFAULT_MAX_ATTEMPTS,
+                  );
+                }
+              }
+            } catch (err: any) {
               await this.outboxRepo.markFailed(
                 record.id,
-                "Durable BullMQ queue unavailable during outbox relay",
+                err?.message || String(err),
                 EVENT_BUS_CONSTANTS.DEFAULT_MAX_ATTEMPTS,
               );
             }
-          }
-        } catch (err: any) {
-          await this.outboxRepo.markFailed(
-            record.id,
-            err?.message || String(err),
-            EVENT_BUS_CONSTANTS.DEFAULT_MAX_ATTEMPTS,
-          );
-        }
+          },
+        );
       }
 
       return publishedCount;

@@ -2,11 +2,16 @@ import crypto from "node:crypto";
 import { Request, Response, NextFunction } from "express";
 import { uuidv7 } from "../common/helpers/uuid.helper";
 import { GATEWAY_HEADERS } from "../common/constants/gateway.constant";
+import {
+  runWithTraceContext,
+  extractTraceIdFromHeaders,
+} from "../common/helpers/trace-context.helper";
 import { envConfig } from "../config/env.config";
 import { AppError } from "../common/errors/app-error";
 import { ERROR_CODE } from "../common/errors/error-code";
 
 export const REQUEST_ID_HEADER = GATEWAY_HEADERS.REQUEST_ID;
+export const TRACE_ID_HEADER = GATEWAY_HEADERS.TRACE_ID;
 
 /**
  * Regex kiểm tra correlation Request ID an toàn:
@@ -66,18 +71,24 @@ export function requestIdMiddleware(
   next: NextFunction,
 ): void {
   const secret = envConfig.gateway.internalSecret;
-  const incomingId = req.headers[REQUEST_ID_HEADER];
+  const incomingId = extractTraceIdFromHeaders(req.headers);
   const isValid = isValidRequestId(incomingId);
   const isTrusted = isTrustedGatewayRequest(req, secret) || !secret;
 
-  // Nhận từ gateway nếu secret khớp và ID hợp lệ, hoặc sinh mới UUIDv7
   const requestId = isValid && isTrusted ? incomingId : uuidv7();
 
   req.headers[REQUEST_ID_HEADER] = requestId;
+  req.headers[TRACE_ID_HEADER] = requestId;
   req.id = requestId;
+  req.traceId = requestId;
+  req.correlationId = requestId;
   res.setHeader("X-Request-Id", requestId);
+  res.setHeader("X-Trace-Id", requestId);
 
-  next();
+  runWithTraceContext(
+    { traceId: requestId, requestId, service: "identity-service", source: "http" },
+    () => next(),
+  );
 }
 
 /**
@@ -89,17 +100,24 @@ export function createRequestIdMiddleware(secret: string) {
     res: Response,
     next: NextFunction,
   ): void {
-    const incomingId = req.headers[REQUEST_ID_HEADER];
+    const incomingId = extractTraceIdFromHeaders(req.headers);
     const isValid = isValidRequestId(incomingId);
     const isTrusted = isTrustedGatewayRequest(req, secret) || !secret;
 
     const requestId = isValid && isTrusted ? incomingId : uuidv7();
 
     req.headers[REQUEST_ID_HEADER] = requestId;
+    req.headers[TRACE_ID_HEADER] = requestId;
     req.id = requestId;
+    req.traceId = requestId;
+    req.correlationId = requestId;
     res.setHeader("X-Request-Id", requestId);
+    res.setHeader("X-Trace-Id", requestId);
 
-    next();
+    runWithTraceContext(
+      { traceId: requestId, requestId, service: "identity-service", source: "http" },
+      () => next(),
+    );
   };
 }
 

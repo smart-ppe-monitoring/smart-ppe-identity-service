@@ -1,5 +1,6 @@
 import { envConfig } from "../config/env.config";
 import { GATEWAY_HEADERS } from "../common/constants/gateway.constant";
+import { buildTraceHeaders } from "../common/helpers/trace-context.helper";
 import { AppError } from "../common/errors/app-error";
 import { ERROR_CODE } from "../common/errors/error-code";
 
@@ -38,10 +39,13 @@ export class SiteServiceClient {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), this.timeoutMs);
 
-    const headers: Record<string, string> = {
-      "Content-Type": "application/json",
-      [GATEWAY_HEADERS.REQUEST_ID]: requestId || `req-identity-${Date.now()}`,
-    };
+    const headers: Record<string, string> = buildTraceHeaders(
+      {
+        "Content-Type": "application/json",
+        [GATEWAY_HEADERS.REQUEST_ID]: requestId || `req-identity-${Date.now()}`,
+      },
+      requestId,
+    );
     if (envConfig.internalService.token) {
       headers[GATEWAY_HEADERS.INTERNAL_SERVICE_TOKEN] =
         envConfig.internalService.token;

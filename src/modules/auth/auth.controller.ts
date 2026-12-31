@@ -26,6 +26,7 @@ import { ERROR_CODE } from "../../common/errors/error-code";
 import { jwtConfig } from "../../config/jwt.config";
 import { envConfig } from "../../config/env.config";
 import { parseDurationToMs } from "../../common/helpers/date.helper";
+import { authEventsTotal } from "../../common/observability";
 
 const ACCESS_COOKIE_MAX_AGE = parseDurationToMs(
   jwtConfig.accessExpiresIn,
@@ -103,7 +104,9 @@ export class AuthController {
           user: result.user,
         },
       });
+      authEventsTotal.inc({ action: "login", status: "success" });
     } catch (error) {
+      authEventsTotal.inc({ action: "login", status: "failure" });
       next(error);
     }
   };
@@ -156,7 +159,9 @@ export class AuthController {
           refreshToken: result.refreshToken,
         },
       });
+      authEventsTotal.inc({ action: "refresh", status: "success" });
     } catch (error) {
+      authEventsTotal.inc({ action: "refresh", status: "failure" });
       next(error);
     }
   };
@@ -174,7 +179,9 @@ export class AuthController {
         success: true,
         message: "Logged out successfully",
       });
+      authEventsTotal.inc({ action: "logout", status: "success" });
     } catch (error) {
+      authEventsTotal.inc({ action: "logout", status: "failure" });
       next(error);
     }
   };
@@ -189,7 +196,9 @@ export class AuthController {
         message:
           "Registration successful. Please check your email to verify your account.",
       });
+      authEventsTotal.inc({ action: "register", status: "success" });
     } catch (error) {
+      authEventsTotal.inc({ action: "register", status: "failure" });
       next(error);
     }
   };
@@ -515,7 +524,9 @@ export class AuthController {
           user: result.user,
         },
       });
+      authEventsTotal.inc({ action: "login", status: "success" });
     } catch (error) {
+      authEventsTotal.inc({ action: "login", status: "failure" });
       next(error);
     }
   };
@@ -615,7 +626,9 @@ export class AuthController {
           user: result.user,
         },
       });
+      authEventsTotal.inc({ action: "login", status: "success" });
     } catch (error) {
+      authEventsTotal.inc({ action: "login", status: "failure" });
       next(error);
     }
   };

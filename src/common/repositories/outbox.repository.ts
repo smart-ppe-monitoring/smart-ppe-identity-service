@@ -5,6 +5,7 @@ import {
   OutboxStatus,
   EVENT_BUS_CONSTANTS,
 } from "../constants/event.constant";
+import { attachTraceIdToPayload } from "../helpers/trace-context.helper";
 
 export interface CreateOutboxEventParams {
   eventType: string;
@@ -42,10 +43,14 @@ export class OutboxRepository {
     tx?: Prisma.TransactionClient,
   ): Promise<OutboxRecord> {
     const client = tx || this.db;
+    const tracedPayload =
+      data.payload && typeof data.payload === "object" && !Array.isArray(data.payload)
+        ? attachTraceIdToPayload(data.payload as Record<string, unknown>)
+        : data.payload;
     return client.outboxEvent.create({
       data: {
         eventType: data.eventType,
-        payload: data.payload,
+        payload: tracedPayload as Prisma.InputJsonValue,
         aggregateId: data.aggregateId ?? null,
         status: OUTBOX_STATUS.PENDING,
         attempts: 0,
